@@ -1630,6 +1630,13 @@ void gsALMBase<T>::switchBranch()
   // m_DeltaUold = m_DeltaU;
 }
 
+template <class T>
+bool gsALMBase<T>::_assembleBranchJacobian(const gsVector<T> & U, const T L, gsSparseMatrix<T> & K)
+{
+  GISMO_UNUSED(L);
+  return m_djacobian(U, gsVector<T>::Zero(U.size()), K);
+}
+
 // TRUE emanating branch tangent at a simple (multiplicity-1) branch point, by the
 // algebraic branching equation (ABE) of pde2path's swibra.m (lines 31,41-72). Ported
 // verbatim, including the two things the summary that motivated this task omitted:
@@ -1695,17 +1702,17 @@ gsALMBase<T>::computeBranchTangent(const gsVector<T> & Ustar, const T & Lstar,
     phi1 /= nrm;
   }
 
-  // Assemble K_T(Ustar) ONCE, through m_djacobian DIRECTLY -- NOT computeJacobian(), which
-  // factorizes and throw-3's on the tangent that is singular by construction at U*. Reused
-  // below both for the left-mode computation (step 2) and for Gud (step 5).
+  // Assemble K_T(Ustar) ONCE, through _assembleBranchJacobian at Lstar -- NOT
+  // computeJacobian(), which factorizes and throw-3's on the tangent that is singular by
+  // construction at U*. Reused below both for the left-mode computation (step 2) and for
+  // Gud (step 5).
   gsSparseMatrix<T> Kstar;
   {
-    const gsVector<T> zeroDelta = gsVector<T>::Zero(Ustar.size());
     m_note += "J";
     // computeBranchTangent is PUBLIC and must never let a raw int (the in-tree
     // assembly-failure convention, e.g. throw 2) escape -- see round-1 review fix 3.
     bool ok = false;
-    try { ok = m_djacobian(Ustar, zeroDelta, Kstar); }
+    try { ok = _assembleBranchJacobian(Ustar, Lstar, Kstar); }
     catch (...) { ok = false; }
     if (!ok)
     {
@@ -1928,13 +1935,12 @@ gsALMBase<T>::computeBranchTangent(const gsVector<T> & Ustar, const T & Lstar,
   // ---- 5. Kdel = K_T(U*+del*phi1), Gud = Kdel-Kstar; TRIVIAL-branch test (swibra.m:61). --
   gsSparseMatrix<T> Kdel;
   {
-    const gsVector<T> zeroDelta = gsVector<T>::Zero(Ustar.size());
-    const gsVector<T> Udel      = Ustar + m_branchTangentDel*phi1;
+    const gsVector<T> Udel = Ustar + m_branchTangentDel*phi1;
     m_note += "J";
     // Same escape-hatch as the Kstar assembly above: never let a raw int escape this
     // PUBLIC method (round-1 review fix 3).
     bool ok = false;
-    try { ok = m_djacobian(Udel, zeroDelta, Kdel); }
+    try { ok = _assembleBranchJacobian(Udel, Lstar, Kdel); }
     catch (...) { ok = false; }
     if (!ok)
     {

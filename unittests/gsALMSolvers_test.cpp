@@ -4228,6 +4228,424 @@ TEST(branch_tangent_reports_degenerate_on_a_pure_displacement_incoming_tangent)
 }
 
 // ===========================================================================
+// The consumer _assembleBranchJacobian exists for: a subclass whose
+// constructor Jacobian is a SENTINEL that always returns false (so it cannot,
+// by itself, assemble anything), and which instead assembles a
+// lambda-EXPLICIT K(U,L) in the override. \a honourL selects between the
+// correct override (reads L) and a negative control that ignores it
+// (hard-codes L=0), which is what isolates "L is routed through the hook" as
+// the thing under test, rather than merely "a hook exists". Built on fixture
+// T (transcritical, gsALMTestProblems.h), the only fixture whose tangent
+// genuinely depends on lambda, through transcriticalTangent(u,lambda) --
+// shared with AlmForcingProblem::Jacobian, so the override and the
+// captured-lambda reference solver evaluate the SAME expression.
+// ===========================================================================
+class SentinelHookALM : public gsALMLoadControl<real_t>
+{
+    typedef gsALMLoadControl<real_t> Base;
+public:
+    SentinelHookALM(ALMJacobian_t & sentinel, ALMResidual_t & R, gsVector<real_t> & F,
+                    bool honourL = true)
+    : Base(sentinel,R,F), m_honourL(honourL) {}
+
+    /// Every L this override has been called with, in call order.
+    const std::vector<real_t> & receivedL() const { return m_receivedL; }
+
+protected:
+    bool _assembleBranchJacobian(const gsVector<real_t> & U, const real_t L,
+                                 gsSparseMatrix<real_t> & K) override
+    {
+        m_receivedL.push_back(L);
+        toSparse2(transcriticalTangent(U, m_honourL ? L : 0.0), K);
+        return true;
+    }
+
+private:
+    bool                m_honourL;
+    std::vector<real_t> m_receivedL;
+};
+
+// ===========================================================================
+// branch_hook 1/3 -- the override reproduces the captured-lambda tangent, at
+// the branch point itself (L*=0) and at the offset trivial-branch point
+// (L*=1e-2), and both agree with the closed-form ABE direction
+// (1-del,0,1+L*)/||.|| (transcriticalAbeDirection, gsALMTestProblems.h). A
+// negative control that hard-codes L=0 in the override matches the eps=0
+// closed form instead and is measurably off the correct direction -- but
+// only at the offset point: at L*=0 both closed forms reduce to
+// (1-del,0,1), while at L*=1e-2 their normalised first components are
+// ~0.70323 vs ~0.70675, a separation of ~3.5e-3.
+// ===========================================================================
+TEST(branch_hook_sentinel_override_matches_captured_lambda_tangent)
+{
+    gsVector<real_t> phi1(2); phi1 << 1.0, 0.0;
+    gsVector<real_t> Ustar(2); Ustar << 0.0, 0.0;
+    gsVector<real_t> tangentU0 = gsVector<real_t>::Zero(2);
+    const real_t tangentL0 = 1.0;
+
+    const real_t Lstars[2] = {0.0, 1e-2};
+    gsVector<real_t> correctTau(3); correctTau.setZero();   // filled at L*=1e-2
+
+    for (index_t k = 0; k != 2; ++k)
+    {
+        const real_t Lstar = Lstars[k];
+
+        // (a) captured-lambda reference: a plain gsALMLoadControl on fixture T,
+        // built exactly as the branch_tangent_forcing_* TESTs below build it.
+        AlmForcingProblem refProb = transcriticalForcingProblem();
+        gsALMLoadControl<real_t> ref(refProb.Jacobian, refProb.ALResidual, refProb.Force);
+        ref.options().setString("Solver","SimplicialLDLT");
+        ref.options().setReal  ("BranchTangentPerturbation",1e-3);
+        ref.options().setReal  ("BranchTangentTol",1e-2);
+        ref.applyOptions();
+        ref.setForcingFunction(refProb.Forcing);
+        const real_t del = ref.options().getReal("BranchTangentPerturbation");
+        *refProb.lambda = Lstar;
+
+        // (b) sentinel-hook subclass, honourL=true.
+        index_t sentinelCalls = 0;
+        ALMJacobian_t sentinel = [&sentinelCalls](gsVector<real_t> const &, gsSparseMatrix<real_t> &) -> bool
+        { ++sentinelCalls; return false; };
+        AlmForcingProblem hookProb = transcriticalForcingProblem();
+        SentinelHookALM hook(sentinel, hookProb.ALResidual, hookProb.Force, /*honourL=*/true);
+        hook.options().setString("Solver","SimplicialLDLT");
+        hook.options().setReal  ("BranchTangentPerturbation",1e-3);
+        hook.options().setReal  ("BranchTangentTol",1e-2);
+        hook.applyOptions();
+        hook.setForcingFunction(hookProb.Forcing);
+
+        gsVector<real_t> tau1U_ref; real_t tau1L_ref = 0.0;
+        const gsALMBase<real_t>::branchTangent::type outcomeRef =
+            ref.computeBranchTangent(Ustar, Lstar, phi1, tangentU0, tangentL0, tau1U_ref, tau1L_ref);
+
+        const index_t callsBefore = sentinelCalls;
+        gsVector<real_t> tau1U_hook; real_t tau1L_hook = 0.0;
+        const gsALMBase<real_t>::branchTangent::type outcomeHook =
+            hook.computeBranchTangent(Ustar, Lstar, phi1, tangentU0, tangentL0, tau1U_hook, tau1L_hook);
+        const index_t sentinelDelta = sentinelCalls - callsBefore;
+
+        gsInfo<<"  [branch_hook L*="<<Lstar<<"] outcomeRef="<<static_cast<index_t>(outcomeRef)
+              <<" outcomeHook="<<static_cast<index_t>(outcomeHook)
+              <<" sentinelDelta="<<sentinelDelta<<"\n";
+        CHECK_EQUAL(gsALMBase<real_t>::branchTangent::Success, outcomeRef);
+        CHECK_EQUAL(gsALMBase<real_t>::branchTangent::Success, outcomeHook);
+        CHECK_EQUAL(0, sentinelDelta);
+        if (outcomeRef != gsALMBase<real_t>::branchTangent::Success ||
+            outcomeHook != gsALMBase<real_t>::branchTangent::Success)
+            continue;
+
+        // Both solvers assemble K through the SAME transcriticalTangent expression
+        // and share SimplicialLDLT/the ABE arithmetic, so the raw components need
+        // no re-normalising or sign alignment: they must agree to rounding.
+        CHECK_CLOSE(tau1U_ref[0], tau1U_hook[0], 1e-13);
+        CHECK_CLOSE(tau1U_ref[1], tau1U_hook[1], 1e-13);
+        CHECK_CLOSE(tau1L_ref,    tau1L_hook,    1e-13);
+
+        gsVector<real_t> tauVec(3); tauVec << tau1U_hook[0], tau1U_hook[1], tau1L_hook;
+        const real_t s = (tauVec[2] >= 0.0) ? 1.0 : -1.0;
+        const gsVector<real_t> tauNorm = s*tauVec.normalized();
+        const gsVector<real_t> closedNorm = transcriticalAbeDirection(Lstar,del).normalized();
+
+        gsInfo<<"  [branch_hook L*="<<Lstar<<"] tau1 (normalised) = ("<<tauNorm[0]<<","<<tauNorm[1]
+              <<","<<tauNorm[2]<<"), closed form = ("<<closedNorm[0]<<","<<closedNorm[1]<<","
+              <<closedNorm[2]<<")\n";
+        CHECK_CLOSE(closedNorm[0], tauNorm[0], 1e-12);
+        CHECK_CLOSE(closedNorm[1], tauNorm[1], 1e-12);
+        CHECK_CLOSE(closedNorm[2], tauNorm[2], 1e-12);
+
+        if (Lstar == 1e-2)
+            correctTau = tauNorm;
+    }
+
+    // Negative control at L* = 1e-2: honourL=false hard-codes L=0 in the
+    // override, so the assembled K matches the BRANCH POINT tangent rather
+    // than the offset one, and the resulting direction tracks the eps=0
+    // closed form instead of the eps=1e-2 one.
+    {
+        const real_t Lstar = 1e-2;
+        index_t sentinelCalls = 0;
+        ALMJacobian_t sentinel = [&sentinelCalls](gsVector<real_t> const &, gsSparseMatrix<real_t> &) -> bool
+        { ++sentinelCalls; return false; };
+        AlmForcingProblem hookProb = transcriticalForcingProblem();
+        SentinelHookALM hookOff(sentinel, hookProb.ALResidual, hookProb.Force, /*honourL=*/false);
+        hookOff.options().setString("Solver","SimplicialLDLT");
+        hookOff.options().setReal  ("BranchTangentPerturbation",1e-3);
+        hookOff.options().setReal  ("BranchTangentTol",1e-2);
+        hookOff.applyOptions();
+        hookOff.setForcingFunction(hookProb.Forcing);
+        const real_t del = hookOff.options().getReal("BranchTangentPerturbation");
+
+        gsVector<real_t> tau1U_off; real_t tau1L_off = 0.0;
+        const gsALMBase<real_t>::branchTangent::type outcomeOff =
+            hookOff.computeBranchTangent(Ustar, Lstar, phi1, tangentU0, tangentL0, tau1U_off, tau1L_off);
+        CHECK_EQUAL(gsALMBase<real_t>::branchTangent::Success, outcomeOff);
+        if (outcomeOff != gsALMBase<real_t>::branchTangent::Success)
+            return;
+
+        gsVector<real_t> tauVecOff(3); tauVecOff << tau1U_off[0], tau1U_off[1], tau1L_off;
+        const real_t sOff = (tauVecOff[2] >= 0.0) ? 1.0 : -1.0;
+        const gsVector<real_t> tauNormOff = sOff*tauVecOff.normalized();
+        const gsVector<real_t> closedNormOff = transcriticalAbeDirection(0.0,del).normalized();
+
+        const real_t diff0 = math::abs(correctTau[0] - tauNormOff[0]);
+        gsInfo<<"  [branch_hook negative control] correct tau1 (normalised) = ("<<correctTau[0]<<","
+              <<correctTau[1]<<","<<correctTau[2]<<"), L=0 control = ("<<tauNormOff[0]<<","
+              <<tauNormOff[1]<<","<<tauNormOff[2]<<"), |diff component 0| = "<<diff0<<"\n";
+        CHECK_CLOSE(closedNormOff[0], tauNormOff[0], 1e-12);
+        CHECK_CLOSE(closedNormOff[1], tauNormOff[1], 1e-12);
+        CHECK_CLOSE(closedNormOff[2], tauNormOff[2], 1e-12);
+        CHECK(diff0 > 1e-3);
+    }
+}
+
+// ===========================================================================
+// branch_hook 2/3 -- WITHOUT an override, the default _assembleBranchJacobian
+// falls through to m_djacobian, i.e. to the sentinel: the first K_T(U*)
+// assembly already fails, so computeBranchTangent must return
+// AssemblyFailed after exactly ONE hook call -- it never reaches the second
+// assembly site.
+// ===========================================================================
+TEST(branch_hook_sentinel_without_override_reports_assembly_failed)
+{
+    index_t sentinelCalls = 0;
+    ALMJacobian_t sentinel = [&sentinelCalls](gsVector<real_t> const &, gsSparseMatrix<real_t> &) -> bool
+    { ++sentinelCalls; return false; };
+    AlmForcingProblem prob = transcriticalForcingProblem();
+    gsALMLoadControl<real_t> alm(sentinel, prob.ALResidual, prob.Force);
+    alm.options().setString("Solver","SimplicialLDLT");
+    alm.options().setReal  ("BranchTangentPerturbation",1e-3);
+    alm.options().setReal  ("BranchTangentTol",1e-2);
+    alm.applyOptions();
+    alm.setForcingFunction(prob.Forcing);
+
+    gsVector<real_t> phi1(2); phi1 << 1.0, 0.0;
+    gsVector<real_t> Ustar(2); Ustar << 0.0, 0.0;
+    gsVector<real_t> tangentU0 = gsVector<real_t>::Zero(2);
+    const real_t tangentL0 = 1.0;
+    const real_t Lstar = 1e-2;
+
+    const index_t callsBefore = sentinelCalls;
+    gsVector<real_t> tau1U; real_t tau1L = 0.0;
+    const gsALMBase<real_t>::branchTangent::type outcome =
+        alm.computeBranchTangent(Ustar, Lstar, phi1, tangentU0, tangentL0, tau1U, tau1L);
+    const index_t sentinelDelta = sentinelCalls - callsBefore;
+
+    gsInfo<<"  [branch_hook, no override] outcome="<<static_cast<index_t>(outcome)
+          <<" sentinelDelta="<<sentinelDelta<<" (expect 4=AssemblyFailed, delta=1)\n";
+    CHECK_EQUAL(gsALMBase<real_t>::branchTangent::AssemblyFailed, outcome);
+    CHECK_EQUAL(1, sentinelDelta);
+}
+
+// ===========================================================================
+// branch_hook 3/3 -- computeBranchTangent passes Lstar itself to every hook
+// call, never the state's own m_L (0 on an unstepped solver -- see
+// gsALMLoadControl::initMethods()). L* = 1e-2 makes L* != m_L, so a hook fed
+// m_L instead of L would be visible here.
+// ===========================================================================
+TEST(branch_hook_receives_lstar_at_both_assembly_sites)
+{
+    index_t sentinelCalls = 0;
+    ALMJacobian_t sentinel = [&sentinelCalls](gsVector<real_t> const &, gsSparseMatrix<real_t> &) -> bool
+    { ++sentinelCalls; return false; };
+    AlmForcingProblem prob = transcriticalForcingProblem();
+    SentinelHookALM hook(sentinel, prob.ALResidual, prob.Force, /*honourL=*/true);
+    hook.options().setString("Solver","SimplicialLDLT");
+    hook.options().setReal  ("BranchTangentPerturbation",1e-3);
+    hook.options().setReal  ("BranchTangentTol",1e-2);
+    hook.applyOptions();
+    hook.setForcingFunction(prob.Forcing);
+
+    gsVector<real_t> phi1(2); phi1 << 1.0, 0.0;
+    gsVector<real_t> Ustar(2); Ustar << 0.0, 0.0;
+    gsVector<real_t> tangentU0 = gsVector<real_t>::Zero(2);
+    const real_t tangentL0 = 1.0;
+    const real_t Lstar = 1e-2;
+
+    gsVector<real_t> tau1U; real_t tau1L = 0.0;
+    const gsALMBase<real_t>::branchTangent::type outcome =
+        hook.computeBranchTangent(Ustar, Lstar, phi1, tangentU0, tangentL0, tau1U, tau1L);
+
+    gsInfo<<"  [branch_hook, L routing] outcome="<<static_cast<index_t>(outcome)
+          <<" receivedL().size()="<<hook.receivedL().size()<<"\n";
+    CHECK_EQUAL(gsALMBase<real_t>::branchTangent::Success, outcome);
+    CHECK_EQUAL(2, (index_t)hook.receivedL().size());
+    for (std::size_t i = 0; i != hook.receivedL().size(); ++i)
+    {
+        gsInfo<<"  [branch_hook, L routing] receivedL()["<<i<<"] = "<<hook.receivedL()[i]<<"\n";
+        CHECK_EQUAL(Lstar, hook.receivedL()[i]);
+    }
+}
+
+// ===========================================================================
+// Exercises the forcing-callback path of computeBranchTangent (the Glamd
+// term: the "---- 6. Glamd" block of gsALMBase.hpp). Apart from the
+// branch_hook_* TESTs above, which reuse fixture T, every fixture in this
+// file is a dead load (Force a constant vector, setForcingFunction never
+// called), so Glamd == 0 identically for them and b1 comes entirely from Gud.
+// Fixture T (transcritical, gsALMTestProblems.h) has F_uLambda != 0, so Glamd
+// carries the whole b1 here -- see the file header for the closed-form ABE
+// coefficients this pins.
+// ===========================================================================
+TEST(branch_tangent_forcing_path_matches_the_transcritical_closed_form)
+{
+    AlmForcingProblem prob = transcriticalForcingProblem();
+    gsALMLoadControl<real_t> alm(prob.Jacobian, prob.ALResidual, prob.Force);
+    alm.options().setString("Solver","SimplicialLDLT");
+    alm.options().setReal  ("BranchTangentPerturbation",1e-3);
+    alm.options().setReal  ("BranchTangentTol",1e-2);
+    alm.options().setSwitch("Verbose",true);   // prints the al1/a1/b1/al1b line
+    alm.applyOptions();
+    alm.setForcingFunction(prob.Forcing);
+    const real_t del = alm.options().getReal("BranchTangentPerturbation");
+
+    gsVector<real_t> Ustar(2); Ustar << 0.0, 0.0;
+    const real_t Lstar = 0.0;
+    gsVector<real_t> phi1(2); phi1 << 1.0, 0.0;
+    gsVector<real_t> tangentU0(2); tangentU0 << 0.0, 0.0;
+    const real_t tangentL0 = 1.0;
+
+    // Jacobian_t has no lambda argument; computeBranchTangent assembles K_T
+    // through it at U* and U*+del*phi1 and never calls the residual; so the
+    // captured lambda must equal L* for the tangent to be K_T(.,L*).
+    *prob.lambda = Lstar;
+    gsVector<real_t> tau1U; real_t tau1L = 0.0;
+    const gsALMBase<real_t>::branchTangent::type outcome =
+        alm.computeBranchTangent(Ustar, Lstar, phi1, tangentU0, tangentL0, tau1U, tau1L);
+    gsInfo<<"  [T-forcing] computeBranchTangent outcome = "<<static_cast<index_t>(outcome)
+          <<" (expect 0=Success)\n";
+    CHECK_EQUAL(gsALMBase<real_t>::branchTangent::Success, outcome);
+    if (outcome != gsALMBase<real_t>::branchTangent::Success)
+        return;
+
+    gsVector<real_t> tauVec(3); tauVec << tau1U[0], tau1U[1], tau1L;
+
+    const real_t closedFormDist =
+        directionDistanceUpToSign(tauVec, transcriticalAbeDirection(0.0,del));
+    gsInfo<<"  [T-forcing] tau1 (raw) = ("<<tau1U[0]<<","<<tau1U[1]<<" ; "<<tau1L<<")\n";
+    gsInfo<<"  [T-forcing] distance to closed form ABE direction = "<<closedFormDist<<"\n";
+    CHECK(closedFormDist < 1e-10);
+    CHECK_CLOSE(0.0, tauVec[1], 1e-14);
+
+    gsVector<real_t> trueTangent(3); trueTangent << 1.0, 0.0, 1.0;
+    const real_t trueDist = directionDistanceUpToSign(tauVec, trueTangent);
+    gsInfo<<"  [T-forcing] distance to the true emanating-branch tangent = "<<trueDist
+          <<"  (expect ~del/2 = "<<0.5*del<<")\n";
+    CHECK(trueDist < del);
+}
+
+// ===========================================================================
+// The dead-load mutant of the same fixture: without setForcingFunction,
+// Glamd == 0 identically, so b1 = 0, al1b = 0 and scaleABE = 0; the al1b
+// Degenerate guard of computeBranchTangent (!(|al1b| > tol*scaleABE)) fires because
+// !(0 > 0) holds. Proves the forcing callback -- not merely Gud -- is what
+// carries this fixture to Success above.
+// ===========================================================================
+TEST(branch_tangent_forcing_path_dead_load_mutant_is_degenerate)
+{
+    AlmForcingProblem prob = transcriticalForcingProblem();
+    gsALMLoadControl<real_t> alm(prob.Jacobian, prob.ALResidual, prob.Force);
+    alm.options().setString("Solver","SimplicialLDLT");
+    alm.options().setReal  ("BranchTangentPerturbation",1e-3);
+    alm.options().setReal  ("BranchTangentTol",1e-2);
+    alm.options().setSwitch("Verbose",true);   // prints the al1/a1/b1/al1b line
+    alm.applyOptions();
+    // No setForcingFunction call: this is the only difference from the TEST above.
+
+    gsVector<real_t> Ustar(2); Ustar << 0.0, 0.0;
+    const real_t Lstar = 0.0;
+    gsVector<real_t> phi1(2); phi1 << 1.0, 0.0;
+    gsVector<real_t> tangentU0(2); tangentU0 << 0.0, 0.0;
+    const real_t tangentL0 = 1.0;
+
+    // Jacobian_t has no lambda argument; computeBranchTangent assembles K_T
+    // through it at U* and U*+del*phi1 and never calls the residual; so the
+    // captured lambda must equal L* for the tangent to be K_T(.,L*).
+    *prob.lambda = Lstar;
+    gsVector<real_t> tau1U; real_t tau1L = 0.0;
+    const gsALMBase<real_t>::branchTangent::type outcome =
+        alm.computeBranchTangent(Ustar, Lstar, phi1, tangentU0, tangentL0, tau1U, tau1L);
+    gsInfo<<"  [T-forcing/dead-load] computeBranchTangent outcome = "<<static_cast<index_t>(outcome)
+          <<" (expect 3=Degenerate)\n";
+    CHECK_EQUAL(gsALMBase<real_t>::branchTangent::Degenerate, outcome);
+}
+
+// ===========================================================================
+// An offset probe on the trivial branch: (U*,L*) = (0,eps) is still an
+// equilibrium (R=0 there for any eps), e1 remains an exact eigenvector of
+// K(0,eps) = diag(eps,1), so computeBranchTangent still resolves Success at
+// eps != 0. Tracks the closed-form ABE direction (1-del,0,1+eps) as eps moves
+// off the branch point, and cross-checks the measured shift against the
+// closed-form shift between eps and 0.
+// ===========================================================================
+TEST(branch_tangent_forcing_path_offset_probe_tracks_lambda)
+{
+    AlmForcingProblem prob = transcriticalForcingProblem();
+    gsALMLoadControl<real_t> alm(prob.Jacobian, prob.ALResidual, prob.Force);
+    alm.options().setString("Solver","SimplicialLDLT");
+    alm.options().setReal  ("BranchTangentPerturbation",1e-3);
+    alm.options().setReal  ("BranchTangentTol",1e-2);
+    alm.options().setSwitch("Verbose",true);   // prints the al1/a1/b1/al1b line
+    alm.applyOptions();
+    alm.setForcingFunction(prob.Forcing);
+    const real_t del = alm.options().getReal("BranchTangentPerturbation");
+
+    gsVector<real_t> phi1(2); phi1 << 1.0, 0.0;
+    gsVector<real_t> tangentU0(2); tangentU0 << 0.0, 0.0;
+    const real_t tangentL0 = 1.0;
+
+    // eps = 0 direction, computed exactly as in the closed-form TEST above.
+    gsVector<real_t> Ustar0(2); Ustar0 << 0.0, 0.0;
+    const real_t Lstar0 = 0.0;
+    // Jacobian_t has no lambda argument; computeBranchTangent assembles K_T
+    // through it at U* and U*+del*phi1 and never calls the residual; so the
+    // captured lambda must equal L* for the tangent to be K_T(.,L*).
+    *prob.lambda = Lstar0;
+    gsVector<real_t> tau1U0; real_t tau1L0 = 0.0;
+    const gsALMBase<real_t>::branchTangent::type outcome0 =
+        alm.computeBranchTangent(Ustar0, Lstar0, phi1, tangentU0, tangentL0, tau1U0, tau1L0);
+    CHECK_EQUAL(gsALMBase<real_t>::branchTangent::Success, outcome0);
+    if (outcome0 != gsALMBase<real_t>::branchTangent::Success)
+        return;
+    gsVector<real_t> tauVec0(3); tauVec0 << tau1U0[0], tau1U0[1], tau1L0;
+
+    const real_t epsValues[2] = {1e-6, 1e-2};
+    const real_t distFloors[2] = {1e-7, 1e-3};
+    for (index_t k = 0; k != 2; ++k)
+    {
+        const real_t eps = epsValues[k];
+        gsVector<real_t> Ustar(2); Ustar << 0.0, 0.0;   // R(0,eps) = 0: still an equilibrium
+        const real_t Lstar = eps;
+
+        // Jacobian_t has no lambda argument; computeBranchTangent assembles K_T
+        // through it at U* and U*+del*phi1 and never calls the residual; so the
+        // captured lambda must equal L* for the tangent to be K_T(.,L*).
+        *prob.lambda = Lstar;
+        gsVector<real_t> tau1U; real_t tau1L = 0.0;
+        const gsALMBase<real_t>::branchTangent::type outcome =
+            alm.computeBranchTangent(Ustar, Lstar, phi1, tangentU0, tangentL0, tau1U, tau1L);
+        gsInfo<<"  [T-forcing/offset] eps = "<<eps<<"  outcome = "<<static_cast<index_t>(outcome)
+              <<" (expect 0=Success)\n";
+        CHECK_EQUAL(gsALMBase<real_t>::branchTangent::Success, outcome);
+        if (outcome != gsALMBase<real_t>::branchTangent::Success)
+            continue;
+        gsVector<real_t> tauVec(3); tauVec << tau1U[0], tau1U[1], tau1L;
+
+        const real_t closedFormDist =
+            directionDistanceUpToSign(tauVec, transcriticalAbeDirection(eps,del));
+        gsInfo<<"  [T-forcing/offset] eps = "<<eps<<"  distance to closed form = "<<closedFormDist<<"\n";
+        CHECK(closedFormDist < 1e-10);
+
+        const real_t closedFormShift =
+            directionDistanceUpToSign(transcriticalAbeDirection(eps,del), transcriticalAbeDirection(0.0,del));
+        const real_t measuredShift = directionDistanceUpToSign(tauVec, tauVec0);
+        gsInfo<<"  [T-forcing/offset] eps = "<<eps<<"  closed-form shift = "<<closedFormShift
+              <<"  measured shift = "<<measuredShift<<"  (expect ~eps/2 = "<<0.5*eps<<")\n";
+        CHECK_CLOSE(closedFormShift, measuredShift, 1e-10);
+        CHECK(measuredShift > distFloors[k]);
+    }
+}
+
+// ===========================================================================
 // m_Lprev must not be indeterminate storage.
 // ===========================================================================
 // T m_L, m_Lprev; has no in-class initializer. Before the fix

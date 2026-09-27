@@ -109,6 +109,31 @@
     the deferred stability-flip detection in gsALMExploration<T>::traceCurve()
     takes the markBifurcation path with no extended solve involved.
 
+    == Fixture T (transcritical, state-dependent forcing) ==
+    A gradient system with a state-dependent load (F_uLambda != 0), used to exercise
+    the forcing-callback path of gsALMBase::computeBranchTangent (the Glamd term),
+    which the fixtures above never touch (all their loads are dead loads, Force
+    a constant vector):
+        R      = ( lambda*u1 - (1+lambda)*u1^2,  u2 )
+        K      = dR/du = diag( lambda - 2*(1+lambda)*u1,  1 )
+        f      = -dR/dlambda = ( -(u1-u1^2), 0 )                (forcing callback)
+    Trivial branch u=0 for all lambda; branch point at (u,lambda)=(0,0), K* =
+    diag(0,1), null vector phi1 = e1. Emanating branch u1 = lambda/(1+lambda), u2=0,
+    tangent (1,0,1)/sqrt(2) at the branch point.
+        F_uLambda = d^2R/du1/dlambda = 1 - 2*u1 != 0 at u=0, and dK00/du1 =
+        -2*(1+lambda) depends on lambda, so this fixture also exercises the second
+        Jacobian evaluation K(U*+del*phi1) that computeBranchTangent takes.
+
+    Captured-lambda contract: gsStructuralAnalysisOps<T>::Jacobian_t has no lambda
+    argument, and computeBranchTangent assembles K_T through it alone -- it never
+    calls the residual callback. AlmForcingProblem::Jacobian therefore reads a
+    lambda captured in a shared_ptr<real_t> that the caller must set (*lambda = L)
+    to the state's load factor before any direct Jacobian use. The captured value
+    starts at quiet_NaN, so a Jacobian call that forgot to synchronise it returns
+    a NaN K_T rather than a plausible but stale one; computeBranchTangent then
+    fails its TrivialBranch comparison open and reports TrivialBranch with
+    tau1 = [phi1;0] -- never Success with a stale lambda's direction.
+
     This file is part of the G+Smo library.
 
     This Source Code Form is subject to the terms of the Mozilla Public
@@ -121,6 +146,8 @@
 #pragma once
 
 #include <functional>
+#include <memory>
+#include <limits>
 
 #include <gsCore/gsLinearAlgebra.h>
 #include <gsStructuralAnalysis/src/gsStructuralAnalysisTools/gsStructuralAnalysisTypes.h>
@@ -158,6 +185,7 @@ using namespace gismo;
 
 typedef gsStructuralAnalysisOps<real_t>::Jacobian_t   ALMJacobian_t;
 typedef gsStructuralAnalysisOps<real_t>::ALResidual_t ALMResidual_t;
+typedef gsStructuralAnalysisOps<real_t>::ALForce_t    ALMForce_t;
 
 // ---------------------------------------------------------------------------
 // Dense 2x2 -> sparse, in the exact order the historic fixtures used.
@@ -459,6 +487,102 @@ inline AlmProblem subPitchforkProblem(real_t s = 1.0)
     p.Fint =
         [s](const gsVector<real_t> & u) { return subPitchforkResidual(u,0.0,s); };
     return p;
+}
+
+// ---------------------------------------------------------------------------
+// Fixture T: transcritical, state-dependent forcing. See the file header.
+// ---------------------------------------------------------------------------
+/// Fixture T residual R(u,lambda) = ( lambda*u1 - (1+lambda)*u1^2,  u2 ), i.e.
+/// F_int - lambda*F_ext with a state-dependent load (see the file header).
+inline gsVector<real_t> transcriticalResidual(const gsVector<real_t> & u, real_t lambda)
+{
+    gsVector<real_t> R(2);
+    const real_t u1 = u[0], u2 = u[1];
+    R[0] = lambda*u1 - (1.0+lambda)*u1*u1;
+    R[1] = u2;
+    return R;
+}
+
+/// Fixture T tangent stiffness K = dR/du = diag( lambda - 2*(1+lambda)*u1, 1 ),
+/// returned dense (2x2); callers pass it through toSparse2.
+inline gsMatrix<real_t> transcriticalTangent(const gsVector<real_t> & u, real_t lambda)
+{
+    gsMatrix<real_t> K(2,2);
+    const real_t u1 = u[0];
+    K(0,0) = lambda - 2.0*(1.0+lambda)*u1;   K(0,1) = 0.0;
+    K(1,0) = 0.0;                            K(1,1) = 1.0;
+    return K;
+}
+
+/// f = -dR/dlambda = ( -(u1-u1^2), 0 ); lambda does not enter (the fixture header).
+inline gsVector<real_t> transcriticalForcing(const gsVector<real_t> & u, real_t lambda)
+{
+    GISMO_UNUSED(lambda);
+    gsVector<real_t> f(2);
+    const real_t u1 = u[0];
+    f[0] = -(u1 - u1*u1);
+    f[1] = 0.0;
+    return f;
+}
+
+/// Bundled operators for fixture T. Jacobian_t has no lambda argument
+/// (gsStructuralAnalysisOps<T>::Jacobian_t), so \a Jacobian reads the load factor
+/// from \a lambda, a captured side channel the caller must keep in sync with the
+/// state passed to computeBranchTangent -- see the file header's captured-lambda
+/// contract. \a ALResidual writes *lambda = the residual's own lambda argument, so
+/// a solver that steps through ALResidual keeps \a Jacobian's load factor current;
+/// computeBranchTangent itself never calls ALResidual, so this write does not
+/// synchronise direct computeBranchTangent calls -- the tests in
+/// gsALMSolvers_test.cpp set *lambda explicitly.
+struct AlmForcingProblem
+{
+    gsVector<real_t>        Force;      ///< f(0,lambda) = 0; only sizes the solver (m_numDof, computeForcing's size check).
+    ALMJacobian_t           Jacobian;   ///< K(u, *lambda)
+    ALMResidual_t           ALResidual; ///< R(u, lambda); also writes *lambda = lambda
+    ALMForce_t              Forcing;    ///< f(u, lambda)
+    std::shared_ptr<real_t> lambda;     ///< captured load factor read by Jacobian; starts at quiet_NaN
+};
+
+/// Builds fixture T. The Jacobian and ALResidual callbacks capture the
+/// shared_ptr \a lambda by value, so the solver's copies of the callbacks keep it
+/// alive; \a lambda starts at quiet_NaN until the caller sets it.
+inline AlmForcingProblem transcriticalForcingProblem()
+{
+    AlmForcingProblem p;
+    p.Force = gsVector<real_t>::Zero(2);
+    p.lambda = std::make_shared<real_t>(std::numeric_limits<real_t>::quiet_NaN());
+
+    const std::shared_ptr<real_t> lambda = p.lambda;
+    p.Jacobian =
+        [lambda](gsVector<real_t> const & u, gsSparseMatrix<real_t> & m) -> bool
+        { toSparse2(transcriticalTangent(u,*lambda), m); return true; };
+    p.ALResidual =
+        [lambda](gsVector<real_t> const & u, const real_t l, gsVector<real_t> & result) -> bool
+        { *lambda = l; result = transcriticalResidual(u,l); return true; };
+    p.Forcing =
+        [](gsVector<real_t> const & u, const real_t l, gsVector<real_t> & result) -> bool
+        { result = transcriticalForcing(u,l); return true; };
+    return p;
+}
+
+/// Closed-form ABE tangent oracle at the fixture-T branch point (U*,L*)=(0,eps),
+/// derived in the file header from a1=-2*(1+eps), b1=1-del, al1b=-2*(1-del): the
+/// raw tau1 = (-2*(1-del), 0 ; -2*(1+eps)) is proportional, up to sign, to
+/// (1-del, 0, 1+eps). Never computed from solver output.
+inline gsVector<real_t> transcriticalAbeDirection(real_t eps, real_t del)
+{
+    gsVector<real_t> d(3);
+    d << 1.0-del, 0.0, 1.0+eps;
+    return d;
+}
+
+/// ||a/||a|| - s*b/||b|||, with s = +1 if a.b >= 0 else -1: the distance between
+/// two directions up to an overall sign flip (tau1 in computeBranchTangent has no
+/// fixed sign).
+inline real_t directionDistanceUpToSign(const gsVector<real_t> & a, const gsVector<real_t> & b)
+{
+    const real_t s = (a.dot(b) >= 0.0) ? 1.0 : -1.0;
+    return (a.normalized() - s*b.normalized()).norm();
 }
 
 // ---------------------------------------------------------------------------

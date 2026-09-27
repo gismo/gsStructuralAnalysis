@@ -824,9 +824,12 @@ public:
      *       otherwise -- see the implementation note on why an unconditional
      *       restore is neither possible nor correct at a branch point, where
      *       \f$K_T(U^*)\f$ is singular by construction. Performs two Jacobian
-     *       ASSEMBLIES (never through \a computeJacobian, which factorizes and
-     *       would abort on that singular tangent) and, at most, whatever the
-     *       LEFT critical-mode routine costs -- no solve of its own.
+     *       ASSEMBLIES, both through \a _assembleBranchJacobian at \a Lstar
+     *       (never through \a computeJacobian, which factorizes and would abort
+     *       on that singular tangent), and, at most, whatever the LEFT
+     *       critical-mode routine costs -- no solve of its own. If either
+     *       assembly fails or throws, the method returns
+     *       \a branchTangent::AssemblyFailed.
      */
     virtual typename branchTangent::type
     computeBranchTangent(const gsVector<T> & Ustar, const T & Lstar,
@@ -977,6 +980,44 @@ protected:
     /// path in \a _computeCriticalModeLeft is always correct, the free path is only correct
     /// under symmetry.
     virtual bool _solverIsSelfAdjoint() const;
+
+    /**
+     * @brief      Assembles the tangent stiffness \f$K_T = \partial R/\partial U\f$ at
+     *             \a (U, L) for \a computeBranchTangent.
+     *
+     * \a computeBranchTangent calls this for both of its assemblies,
+     * \f$K_T(U^*)\f$ and \f$K_T(U^*+\delta\varphi_1)\f$, each with \a L equal to the
+     * branch point's load factor \f$\Lambda^*\f$. The matrix is only assembled, never
+     * factorized: at a branch point \f$K_T(U^*)\f$ is singular by construction.
+     *
+     * The default calls the Jacobian given at construction with a zero increment,
+     * \c m_djacobian(U, 0, K), and IGNORES \a L. That is exact whenever the Jacobian
+     * does not depend on the load factor.
+     *
+     * @warning Known trap: a \c Jacobian_t that obtains \f$\Lambda\f$ through a side
+     *          channel -- typically state written by the most recent \c ALResidual_t
+     *          call, e.g. a residual that sets the prescribed displacement to
+     *          \f$\Lambda\f$ in the assembler the Jacobian then reads, as in
+     *          example_ShearExploration.cpp -- is NOT re-synchronised to \a L by the
+     *          default, so \a K is assembled at whatever \f$\Lambda\f$ the residual last
+     *          saw. Subclasses whose Jacobian depends on \f$\Lambda\f$, or whose
+     *          constructor Jacobian cannot be evaluated on its own (e.g. a sentinel that
+     *          always returns false), must override this method.
+     *
+     * An override may update its own (derived-class) state, e.g. to synchronise a
+     * load-dependent Jacobian to \a L, but must leave the gsALMBase state (\c m_U,
+     * \c m_L, \c m_V, \c m_jacMat, \c m_Vleft, ...) unchanged:
+     * \a computeBranchTangent's state/purity contract relies on it.
+     *
+     * @param[in]  U  Displacement vector at which to assemble
+     * @param[in]  L  Load factor at which to assemble (unused by the default)
+     * @param[out] K  The assembled tangent stiffness matrix
+     *
+     * @return     True on success. \a computeBranchTangent reports a \c false return,
+     *             or any exception escaping this method (including the in-tree integer
+     *             codes), as \a branchTangent::AssemblyFailed.
+     */
+    virtual bool _assembleBranchJacobian(const gsVector<T> & U, const T L, gsSparseMatrix<T> & K);
 
     /// Perform an extended system iteration
     virtual void _extendedSystemIteration();
