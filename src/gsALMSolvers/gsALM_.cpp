@@ -21,6 +21,9 @@
 #include <gsStructuralAnalysis/src/gsALMSolvers/gsALMExploration.h>
 #include <gsStructuralAnalysis/src/gsALMSolvers/gsALMExploration.hpp>
 
+#include <gsStructuralAnalysis/src/gsALMSolvers/gsALMBranching.h>
+#include <gsStructuralAnalysis/src/gsALMSolvers/gsALMBranching.hpp>
+
 namespace gismo
 {
 	
@@ -34,4 +37,6 @@ namespace gismo
 	CLASS_TEMPLATE_INST gsALMConsistentCrisfield<real_t>;
 	CLASS_TEMPLATE_INST gsALMLandscape<real_t>;
 	CLASS_TEMPLATE_INST gsALMExploration<real_t>;
+	CLASS_TEMPLATE_INST gsALMBorderedSolver<real_t>;
+	CLASS_TEMPLATE_INST gsALMBranching<real_t>;
 }

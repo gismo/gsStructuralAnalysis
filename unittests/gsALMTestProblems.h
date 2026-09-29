@@ -134,6 +134,136 @@
     fails its TrivialBranch comparison open and reports TrivialBranch with
     tau1 = [phi1;0] -- never Success with a stale lambda's direction.
 
+    == Fixture F1 (d4w, D4 toy with an eliminable unknown) ==
+    U = (x,y,w), L = mu:
+        R = s*( mu*x - x^3 - b*x*y^2 + c*x*w,  mu*y - y^3 - b*y*x^2 + c*y*w,  w - mu - x^2 - y^2 )
+        J = s*[ [ mu-3x^2-by^2+cw,  -2bxy,            cx ],
+                [ -2bxy,            mu-3y^2-bx^2+cw,  cy ],
+                [ -2x,              -2y,              1  ] ]
+        F_mu = s*(x, y, -1),  forcing = s*(-x, -y, 1).
+    Trivial branch (0,0,mu; mu): J = diag((1+c)mu, (1+c)mu, 1)*s, branch point at mu = 0 with
+    J = s*diag(0,0,1), critical directions e1, e2. Eliminating w = mu + x^2 + y^2 gives
+    R1/s = x*[(1+c)mu + (c-1)x^2 + (c-b)y^2], and its mirror with x <-> y:
+      * axis branch (y = 0):        (1+c)mu = (1-c)x^2;
+      * diagonal branches (y = +-x): (1+c)mu = (1+b-2c)x^2.
+    Admissible for 1+c != 0, 1-c != 0, 1+b-2c != 0 and b != 1 (b = 1 makes the cubic
+    O(2)-equivariant); b = 3, c = 0.5 give 1.5, 0.5, 3. On both branches w = mu + x^2 + y^2.
+
+    == Fixture F2 (d3w, D3 normal form) ==
+    zdot = mu*z + zbar^2 plus w, z = x+iy, U = (x,y,w), L = mu:
+        R = ( mu*x + x^2 - y^2 + c*x*w,  mu*y - 2*x*y + c*y*w,  w - mu - x^2 - y^2 )
+    the Re/Im parts of mu*z + zbar^2 + c*z*w, plus the w row -- equivariant under
+    z -> e^{2 pi i/3} z and z -> zbar, with w invariant.
+        J = [ [ mu+2x+cw,  -2y,        cx ],
+              [ -2y,       mu-2x+cw,   cy ],
+              [ -2x,       -2y,        1  ] ]
+        F_mu = (x,y,-1), forcing = (-x,-y,1).
+    Branch point (0,0,0;0), J = diag(0,0,1), exactly as fixture F1 -- but here the quadratic
+    terms of R do NOT vanish (D^3 R === 0 since R is exactly quadratic in U, so the second
+    U-derivative of R is point-independent). Three transcritical lines: with omega = e^{2 pi i/3}
+    (a primitive cube root of unity, omega^3 = 1) and z = t*omega^k (k=0,1,2, t real), the complex
+    nullcline mu*z + zbar^2 + c*z*w = 0 becomes mu*t*omega^k + t^2*omega^{-2k} + c*t*w*omega^k = 0;
+    dividing through by omega^k and using omega^{-3k} = (omega^3)^{-k} = 1 leaves
+    t*(mu + t + c*w) = 0, independent of k. For t != 0 this gives (1+c)*mu = -t - c*t^2 and
+    w = mu + t^2.
+
+    == Fixture F3 (two-cylinder, the thesis multiplicity-1 point) ==
+        R = (x^2 + L^2 - 1,  y^2 + L^2 - 1),  J = diag(2x,2y),  F_mu = (2L,2L).
+    At (0,0;1): J = 0 (explicit zero diagonal, kept structural through toSparseDense) and
+    F_mu = (2,2) not in R(J) = {0} -- the psi-kernel is 2-D but the multiplicity is 1
+    (Wouters (2019) Def. 7.2, p. 205): DoubleKernelMultiplicityOne.
+
+    == Fixture F4 (affine control problem) ==
+        R = K0*U + L*Fmu,  J = K0 (constant),  F_mu = Fmu,  forcing = -Fmu.
+    The trivial solution is U = 0 at every L; at any branch point U = L*v^(0) + kernel. Used
+    directly for the classification table and as the building block of fixture F5.
+
+    == Fixture F5 (non-normal 2-D kernel, left kernel != right kernel) ==
+    linearBranchProblem(K0,Fmu), n = 4, block form K0 = [[0,B],[0,C]] with
+    B = [[1,1],[-1,2]], C = diag(1,4):
+        K0 = [ 0 0  1 1 ]      Fmu = K0.e3 = (1,-1,1,0)
+             [ 0 0 -1 2 ]
+             [ 0 0  1 0 ]
+             [ 0 0  0 4 ]
+      * RIGHT kernel = span(e1,e2): the first two columns of K0 are zero.
+      * LEFT kernel: y^T K0 = 0 iff y2 = -C^{-T} B^T y1 (partitioning y = (y1,y2)): gives
+        y^(1) = (1,0,-1,-1/4) and y^(2) = (0,1,1,-1/2), a DIFFERENT span from the right kernel.
+      * K0 is block upper triangular with an invertible C, so its eigenvalues are 0,0,1,4 and the
+        zero eigenvalue is SEMISIMPLE (N intersect R(K0) = {0}): block inverse iteration converges
+        onto the kernel rather than a generalised eigenspace.
+      * Non-normality witness: the eigenvector for eigenvalue 1 is u3 = (1,-1,1,0) (K0 u3 = u3),
+        which is NOT orthogonal to the kernel -- so a converged non-kernel Ritz direction has a
+        component g = Phi^T K0 W != 0 back into the right-kernel plane.
+      * normK = max(||K0||_1,||K0||_inf) = max(7,4) = 7.
+      * F_mu is EXACTLY in R(K0) (K0*v^(0) = -Fmu solves for v^(0) = (0,0,-1,0), right-kernel
+        orthogonal), yet Phi^T F_mu = (1,-1) != 0 for the RIGHT-kernel basis Phi = [e1,e2]: a
+        range test built on the right kernel instead of the left one sees a residual of 1/sqrt(3)
+        and misclassifies the point (this is why the range test in gsALMBranching uses the LEFT
+        kernel).
+      * |det(Phi_left^T Phi_right)| = 1/sqrt(det(Y^T Y)) = 1/sqrt(3.875) ~= 0.508 with
+        Y^T Y = [[2.0625,-0.875],[-0.875,2.25]]: the correct bordered matrix is non-singular, and
+        so is the one built with the right kernel in the multiplier column instead of the left --
+        the latter is solvable but returns a WRONG v^(0), not a factorisation failure, so a solver
+        that swaps the two kernels cannot be caught by a "did it fail to solve" check alone.
+
+    == Fixture F6 (exponential ridge, non-polynomial Jacobian) ==
+    U in R^3, L = the load factor:
+        R = e^eta * w + U - L*f0,   eta = p.U + alpha*L,
+        p = (0.5,-0.25,1),  w = (1,2,-1),  alpha = 0.8,  f0 = (1,0,0).
+        J = e^eta * w * p^T + I,   F_mu = alpha*e^eta*w - f0,   forcing = f0 - alpha*e^eta*w.
+    Exact higher derivatives, with q_a = p.a:
+        D^2R[a,b] = e^eta * q_a * q_b * w,   D^3R[a,b,d] = e^eta * q_a * q_b * q_d * w,
+        F_psi,mu a = alpha*e^eta*q_a*w,      F_mu,mu = alpha^2*e^eta*w.
+    Every central difference of an exponential reduces to a sinh, so the FD kit's OWN formulas
+    (not just their h -> 0 limit) are known in closed form as functions of the step:
+        Fpsipsi(a,b), h = eps/||a||:      e^eta * q_b * w * sinh(h*q_a)/h
+        FpsiMu(a), step eps:              e^eta * q_a * w * sinh(alpha*eps)/eps
+        Fmumu, step eps:                  alpha*e^eta*w * sinh(alpha*eps)/eps
+        D3F(a,b,d), h = eps3/max(||a||,||b||):
+            e^eta * q_d * w * sinh(h*q_a)*sinh(h*q_b)/h^2
+    (from e^{x+y}-e^{x-y}-e^{-x+y}+e^{-x-y} = 4*sinh(x)*sinh(y); the constant "+I" part of J
+    cancels exactly in every one of these differences). sinh(z)/z = 1 + z^2/6 + O(z^4), so each
+    formula's relative error against the exact derivative above is z^2/6 with z the argument of
+    its sinh (or the sum of the two z^2/6 terms for D3F) -- O(eps^2), never zero.
+
+    == Fixture F7 (round-off F_mu, the CH defect reproduction) ==
+    U = (x,y,z1,z2), L = mu: the D4 pair (x,y) of fixture F1's axis/diagonal algebra, WITHOUT its w
+    coupling, padded with two decoupled regular unknowns z1,z2 so that p = min(MaxKernelDim+1,n) =
+    3 < n = 4, exactly as at the CH points (n = 255):
+        R = ( mu*x - x^3 - b*x*y^2,  mu*y - y^3 - b*y*x^2,  2*z1,  3*z2 )
+        J = [ [ mu-3x^2-by^2, -2bxy,        0, 0 ],
+              [ -2bxy,        mu-3y^2-bx^2, 0, 0 ],
+              [ 0,            0,            2, 0 ],
+              [ 0,            0,            0, 3 ] ],   built through toSparseDense, honouring L.
+    The exact F_mu = dR/dmu = (x,y,0,0), which is IDENTICALLY ZERO, structurally, on the trivial
+    branch U = 0: at (0,0,0,0;mu), J = diag(0,0,2,3), critical directions e1,e2.
+        Forcing(U,L) = -(x,y,0,0) - noise*eta_hat,   eta_hat = (0.1,-0.2,0.7,-0.5)  (roundoffFmuNoise()),
+    so the COMPUTED F_mu = -Forcing = (x,y,0,0) + noise*eta_hat is exactly noise*eta_hat at U = 0: a
+    round-off-sized force, the kind the Tangent rule classifies correctly where a ratio-only rule
+    reads noise divided by noise (see below). Residual is the EXACT R, without
+    the noise term, so J and Residual agree by finite difference to the fixture-self-consistency
+    tolerance, while Forcing and -dR/dL agree only to O(noise) ~ 1e-17 -- that deliberate
+    round-off-sized inconsistency between the two closed forms IS the round-off F_mu under test.
+
+    At (U,L) = (0,0,0,0;0): J = diag(0,0,2,3), normK = 3, right kernel Phi = span(e1,e2) (d = 2,
+    p = 3 < n = 4). eta_hat splits as eta_hat = P*eta_hat + (I-P)*eta_hat with P = Phi*Phi^T the
+    kernel projector: P*eta_hat = (0.1,-0.2,0,0), so ||P*eta_hat||^2 = 0.05 and ||eta_hat||^2 = 0.79.
+    The ratio test of Wouters (2019) Alg. 7.2, applied to the round-off F_mu = noise*eta_hat, sees
+        rangeResidual = max_j|<phi_j,eta_hat>|/||eta_hat||
+                       in [ ||P*eta_hat||/(sqrt(2)*||eta_hat||), ||P*eta_hat||/||eta_hat|| ]
+                       = [ sqrt(0.05/2/0.79), sqrt(0.05/0.79) ] ~= [0.1779, 0.2516],
+    INDEPENDENT of noise (the CH early check measured 0.06-0.23 on the same kind of point): this is
+    exactly why the ratio-alone rule misclassifies a structurally-zero F_mu as out of range. The
+    curve argument decides it correctly instead, from the trivial-branch tangent (Udot=0,Ldot=1):
+    F_mu = -F_psi(Udot/Ldot) = 0 in R(F_psi) EXACTLY, whatever noise's magnitude.
+
+    The axis arm of R1 = x*(mu - x^2 - b*y^2) (fixture F1's axis-branch algebra, unaffected by
+    dropping the w coupling) is mu = x^2, HORIZONTAL (Ldot = 0) at the branch point x = 0, tangent
+    ((1,0,0,0),0). Along it the tangent is inconclusive, and ||F_mu|| = noise*sqrt(0.79) lies below
+    the noise floor ZeroForceTol*normK*max(||U||,1) = 1e-12*3*1 = 3e-12 for noise small enough
+    (noise = 1e-17 or 1e-13): the NoiseFloor rule then decides "in range" correctly, without ever
+    forming the noise/noise ratio above.
+
     This file is part of the G+Smo library.
 
     This Source Code Form is subject to the terms of the Mozilla Public
@@ -199,6 +329,357 @@ inline void toSparse2(const gsMatrix<real_t> & K, gsSparseMatrix<real_t> & m)
     m.coeffRef(1,0) = K(1,0);
     m.coeffRef(1,1) = K(1,1);
     m.makeCompressed();
+}
+
+// ---------------------------------------------------------------------------
+// Dense -> sparse with the FULL pattern, and the branch-fixture bundle. See the file header for
+// the six fixtures built on top of these.
+// ---------------------------------------------------------------------------
+
+/// Dense r x c -> sparse with the FULL pattern: every entry is inserted, zeros included, column by
+/// column. Structural zeros would change what a sparse factorisation sees; explicit zeros keep the
+/// pattern shift-safe (gsALMBranching's shift ladder adds sigma*I on top of whatever pattern K
+/// already has -- a missing diagonal structural zero would silently change that pattern, which
+/// matters for fixture F3's exactly-zero Jacobian).
+inline void toSparseDense(const gsMatrix<real_t> & K, gsSparseMatrix<real_t> & m)
+{
+    const index_t rows = K.rows(), cols = K.cols();
+    m.resize(rows, cols);
+    m.reserve(gsVector<index_t>::Constant(cols, rows));
+    for (index_t j = 0; j != cols; ++j)
+        for (index_t i = 0; i != rows; ++i)
+            m.insert(i,j) = K(i,j);
+    m.makeCompressed();
+}
+
+/// Jacobian callback that receives the load factor: same signature as
+/// gsALMBranching<real_t>::BranchJacobian_t.
+typedef std::function<bool(const gsVector<real_t> &, const real_t, gsSparseMatrix<real_t> &)> ALMBranchJacobian_t;
+
+/// A branch-point fixture: a lambda-aware Jacobian, a forcing callback (always honouring lambda,
+/// regardless of the Jacobian's own honourL switch -- see the six factories below), and a residual
+/// oracle used only to cross-check the Jacobian/forcing pair by finite difference (never as the
+/// source of a reference value).
+struct AlmBranchProblem
+{
+    index_t             n;          ///< number of unknowns
+    ALMBranchJacobian_t Jacobian;   ///< K = dR/dU at (U,L); evaluates at L = 0 when built with honourL = false
+    ALMForce_t          Forcing;    ///< f = -dR/dL (always honours L)
+    std::function<gsVector<real_t>(const gsVector<real_t> &, real_t)> Residual;  ///< R(U,L); oracle only
+};
+
+// ---------------------------------------------------------------------------
+// Fixture F1 (d4w): D4 toy with an eliminable unknown. See the file header.
+// ---------------------------------------------------------------------------
+inline gsMatrix<real_t> d4wJacobianDense(const gsVector<real_t> & U, real_t mu, real_t b, real_t c, real_t s)
+{
+    const real_t x = U[0], y = U[1], w = U[2];
+    gsMatrix<real_t> K(3,3);
+    K(0,0) = s*(mu - 3.0*x*x - b*y*y + c*w);   K(0,1) = s*(-2.0*b*x*y);                  K(0,2) = s*(c*x);
+    K(1,0) = s*(-2.0*b*x*y);                   K(1,1) = s*(mu - 3.0*y*y - b*x*x + c*w);  K(1,2) = s*(c*y);
+    K(2,0) = s*(-2.0*x);                       K(2,1) = s*(-2.0*y);                      K(2,2) = s*(1.0);
+    return K;
+}
+
+/// R = s*(mu*x - x^3 - b*x*y^2 + c*x*w,  mu*y - y^3 - b*y*x^2 + c*y*w,  w - mu - x^2 - y^2).
+inline gsVector<real_t> d4wResidual(const gsVector<real_t> & U, real_t L, real_t b, real_t c, real_t s)
+{
+    const real_t x = U[0], y = U[1], w = U[2];
+    gsVector<real_t> R(3);
+    R[0] = s*(L*x - x*x*x - b*x*y*y + c*x*w);
+    R[1] = s*(L*y - y*y*y - b*y*x*x + c*y*w);
+    R[2] = s*(w - L - x*x - y*y);
+    return R;
+}
+
+/// Axis-branch oracle (y = 0): eliminating w = mu + x^2 gives R1/s = x*[(1+c)mu + (c-1)x^2], so
+/// (1+c)*mu = (1-c)*x^2.
+inline real_t d4wAxisMu(real_t x, real_t c) { return (1.0-c)*x*x/(1.0+c); }
+/// Diagonal-branch oracle (y = +-x): R1/s = x*[(1+c)mu + (c-b)x^2] at y^2 = x^2, so
+/// (1+c)*mu = (1+b-2c)*x^2.
+inline real_t d4wDiagonalMu(real_t x, real_t b, real_t c) { return (1.0+b-2.0*c)*x*x/(1.0+c); }
+
+/// F1: D4+w toy with an eliminable unknown w, n = 3, U = (x,y,w), L = mu. With honourL == false,
+/// only the JACOBIAN is assembled at mu = 0 -- Forcing and Residual always use the real L.
+inline AlmBranchProblem d4wBranchProblem(real_t b = 3.0, real_t c = 0.5, real_t s = 1.0, bool honourL = true)
+{
+    AlmBranchProblem p;
+    p.n = 3;
+    p.Jacobian = [b,c,s,honourL](const gsVector<real_t> & U, const real_t L, gsSparseMatrix<real_t> & K) -> bool
+    {
+        toSparseDense(d4wJacobianDense(U, honourL ? L : 0.0, b, c, s), K);
+        return true;
+    };
+    p.Forcing = [s](const gsVector<real_t> & U, const real_t L, gsVector<real_t> & result) -> bool
+    {
+        GISMO_UNUSED(L);
+        result.resize(3);
+        result << -s*U[0], -s*U[1], s*1.0;
+        return true;
+    };
+    p.Residual = [b,c,s](const gsVector<real_t> & U, real_t L) { return d4wResidual(U,L,b,c,s); };
+    return p;
+}
+
+// ---------------------------------------------------------------------------
+// Fixture F2 (d3w): D3 normal form. See the file header.
+// ---------------------------------------------------------------------------
+inline gsMatrix<real_t> d3wJacobianDense(const gsVector<real_t> & U, real_t mu, real_t c)
+{
+    const real_t x = U[0], y = U[1], w = U[2];
+    gsMatrix<real_t> K(3,3);
+    K(0,0) = mu + 2.0*x + c*w;   K(0,1) = -2.0*y;            K(0,2) = c*x;
+    K(1,0) = -2.0*y;             K(1,1) = mu - 2.0*x + c*w;  K(1,2) = c*y;
+    K(2,0) = -2.0*x;             K(2,1) = -2.0*y;            K(2,2) = 1.0;
+    return K;
+}
+
+/// R = (mu*x + x^2 - y^2 + c*x*w,  mu*y - 2*x*y + c*y*w,  w - mu - x^2 - y^2).
+inline gsVector<real_t> d3wResidual(const gsVector<real_t> & U, real_t L, real_t c)
+{
+    const real_t x = U[0], y = U[1], w = U[2];
+    gsVector<real_t> R(3);
+    R[0] = L*x + x*x - y*y + c*x*w;
+    R[1] = L*y - 2.0*x*y + c*y*w;
+    R[2] = w - L - x*x - y*y;
+    return R;
+}
+
+/// Transcritical-line oracle: along z = t*e^{2 pi i k/3} the z-equation reduces (the phase
+/// cancels) to (1+c)*mu = -t - c*t^2, independent of k.
+inline real_t d3wLineMu(real_t t, real_t c) { return -(t + c*t*t)/(1.0+c); }
+
+/// F2: D3 normal form zdot = mu*z + zbar^2, plus w, n = 3. With honourL == false, only the
+/// JACOBIAN is assembled at mu = 0.
+inline AlmBranchProblem d3wBranchProblem(real_t c = 0.5, bool honourL = true)
+{
+    AlmBranchProblem p;
+    p.n = 3;
+    p.Jacobian = [c,honourL](const gsVector<real_t> & U, const real_t L, gsSparseMatrix<real_t> & K) -> bool
+    {
+        toSparseDense(d3wJacobianDense(U, honourL ? L : 0.0, c), K);
+        return true;
+    };
+    p.Forcing = [](const gsVector<real_t> & U, const real_t L, gsVector<real_t> & result) -> bool
+    {
+        GISMO_UNUSED(L);
+        result.resize(3);
+        result << -U[0], -U[1], 1.0;
+        return true;
+    };
+    p.Residual = [c](const gsVector<real_t> & U, real_t L) { return d3wResidual(U,L,c); };
+    return p;
+}
+
+// ---------------------------------------------------------------------------
+// Fixture F3: two-cylinder thesis point. See the file header.
+// ---------------------------------------------------------------------------
+inline gsMatrix<real_t> twoCylinderJacobianDense(const gsVector<real_t> & U)
+{
+    gsMatrix<real_t> K(2,2);
+    K.setZero();
+    K(0,0) = 2.0*U[0];
+    K(1,1) = 2.0*U[1];
+    return K;
+}
+
+/// R = (x^2 + L^2 - 1,  y^2 + L^2 - 1).
+inline gsVector<real_t> twoCylinderResidual(const gsVector<real_t> & U, real_t L)
+{
+    gsVector<real_t> R(2);
+    R[0] = U[0]*U[0] + L*L - 1.0;
+    R[1] = U[1]*U[1] + L*L - 1.0;
+    return R;
+}
+
+/// F3: n = 2, the thesis two-cylinder point. At (0,0;1) K = 0 exactly (explicit zero diagonal via
+/// toSparseDense) while F_mu = (2,2) != 0: F_psi has a 2-D kernel but F_mu not in its range, so
+/// the multiplicity is 1 (Wouters (2019) Def. 7.2, p. 205) -- DoubleKernelMultiplicityOne.
+inline AlmBranchProblem twoCylinderBranchProblem()
+{
+    AlmBranchProblem p;
+    p.n = 2;
+    p.Jacobian = [](const gsVector<real_t> & U, const real_t L, gsSparseMatrix<real_t> & K) -> bool
+    {
+        GISMO_UNUSED(L);
+        toSparseDense(twoCylinderJacobianDense(U), K);
+        return true;
+    };
+    p.Forcing = [](const gsVector<real_t> & U, const real_t L, gsVector<real_t> & result) -> bool
+    {
+        GISMO_UNUSED(U);
+        result.resize(2);
+        result << -2.0*L, -2.0*L;
+        return true;
+    };
+    p.Residual = [](const gsVector<real_t> & U, real_t L) { return twoCylinderResidual(U,L); };
+    return p;
+}
+
+// ---------------------------------------------------------------------------
+// Fixture F4: affine problem R = K0*U + L*Fmu. See the file header.
+// ---------------------------------------------------------------------------
+/// F4: J = K0 (constant), F_mu = Fmu, forcing = -Fmu. The trivial solution is U = 0 at every L.
+inline AlmBranchProblem linearBranchProblem(const gsMatrix<real_t> & K0, const gsVector<real_t> & Fmu)
+{
+    AlmBranchProblem p;
+    p.n = K0.rows();
+    p.Jacobian = [K0](const gsVector<real_t> & U, const real_t L, gsSparseMatrix<real_t> & K) -> bool
+    {
+        GISMO_UNUSED(U); GISMO_UNUSED(L);
+        toSparseDense(K0, K);
+        return true;
+    };
+    p.Forcing = [Fmu](const gsVector<real_t> & U, const real_t L, gsVector<real_t> & result) -> bool
+    {
+        GISMO_UNUSED(U); GISMO_UNUSED(L);
+        result = -Fmu;
+        return true;
+    };
+    p.Residual = [K0,Fmu](const gsVector<real_t> & U, real_t L) { return gsVector<real_t>(K0*U + L*Fmu); };
+    return p;
+}
+
+// ---------------------------------------------------------------------------
+// Fixture F5: non-normal 2-D kernel, left kernel != right kernel. See the file header for the
+// full derivation (right/left kernel bases, eigenvalues, non-normality witness, normK, v^(0)).
+// ---------------------------------------------------------------------------
+inline gsMatrix<real_t> nonNormalK0()
+{
+    gsMatrix<real_t> K0(4,4);
+    K0.setZero();
+    K0(0,2) = 1.0;  K0(0,3) = 1.0;
+    K0(1,2) = -1.0; K0(1,3) = 2.0;
+    K0(2,2) = 1.0;  K0(2,3) = 0.0;
+    K0(3,2) = 0.0;  K0(3,3) = 4.0;
+    return K0;
+}
+
+/// F_mu = K0*e3 (0-based column 2) = (1,-1,1,0): the same column whose LEFT-kernel projection
+/// disagrees with its RIGHT-kernel projection -- see the file header.
+inline gsVector<real_t> nonNormalFmu() { return nonNormalK0().col(2); }
+
+/// F5: linearBranchProblem(K0,Fmu) with the non-normal 4x4 block K0 above.
+inline AlmBranchProblem nonNormalBranchProblem() { return linearBranchProblem(nonNormalK0(), nonNormalFmu()); }
+
+// ---------------------------------------------------------------------------
+// Fixture F6: exponential ridge, non-polynomial Jacobian. See the file header.
+// ---------------------------------------------------------------------------
+inline const gsVector<real_t> & expRidgeP()
+{
+    static const gsVector<real_t> p = (gsVector<real_t>(3) << 0.5, -0.25, 1.0).finished();
+    return p;
+}
+inline const gsVector<real_t> & expRidgeW()
+{
+    static const gsVector<real_t> w = (gsVector<real_t>(3) << 1.0, 2.0, -1.0).finished();
+    return w;
+}
+/// Load-factor coupling in eta = p.U + alpha*L. See the file header.
+static const real_t expRidgeAlpha = 0.8;
+
+/// eta = p.U + alpha*L (or p.U alone when honourL == false, the Jacobian-only convention shared
+/// by every honourL fixture in this file).
+inline real_t expRidgeEta(const gsVector<real_t> & U, real_t L, bool honourL)
+{
+    return expRidgeP().dot(U) + (honourL ? expRidgeAlpha*L : 0.0);
+}
+
+/// J = e^eta * w * p^T + I.
+inline gsMatrix<real_t> expRidgeJacobianDense(const gsVector<real_t> & U, real_t L, bool honourL)
+{
+    const real_t e = math::exp(expRidgeEta(U,L,honourL));
+    gsMatrix<real_t> K = e * expRidgeW() * expRidgeP().transpose();
+    K += gsMatrix<real_t>::Identity(3,3);
+    return K;
+}
+
+/// R = e^eta*w + U - L*f0, eta = p.U + alpha*L (ALWAYS honouring L: the residual and forcing are
+/// closed forms of the true problem, independent of the Jacobian's own honourL switch).
+inline gsVector<real_t> expRidgeResidual(const gsVector<real_t> & U, real_t L)
+{
+    const real_t e = math::exp(expRidgeEta(U,L,true));
+    gsVector<real_t> f0(3); f0 << 1.0, 0.0, 0.0;
+    return e*expRidgeW() + U - L*f0;
+}
+
+/// F6: an exponential ridge with non-polynomial J, n = 3. F_mu = alpha*e^eta*w - f0, forcing =
+/// f0 - alpha*e^eta*w. With honourL == false, only the JACOBIAN uses eta = p.U.
+inline AlmBranchProblem expRidgeBranchProblem(bool honourL = true)
+{
+    AlmBranchProblem p;
+    p.n = 3;
+    p.Jacobian = [honourL](const gsVector<real_t> & U, const real_t L, gsSparseMatrix<real_t> & K) -> bool
+    {
+        toSparseDense(expRidgeJacobianDense(U,L,honourL), K);
+        return true;
+    };
+    p.Forcing = [](const gsVector<real_t> & U, const real_t L, gsVector<real_t> & result) -> bool
+    {
+        const real_t e = math::exp(expRidgeEta(U,L,true));
+        gsVector<real_t> f0(3); f0 << 1.0, 0.0, 0.0;
+        result = f0 - expRidgeAlpha*e*expRidgeW();
+        return true;
+    };
+    p.Residual = [](const gsVector<real_t> & U, real_t L) { return expRidgeResidual(U,L); };
+    return p;
+}
+
+// ---------------------------------------------------------------------------
+// Fixture F7 (round-off F_mu, the CH defect reproduction). See the file header.
+// ---------------------------------------------------------------------------
+inline gsMatrix<real_t> roundoffFmuJacobianDense(const gsVector<real_t> & U, real_t mu, real_t b)
+{
+    const real_t x = U[0], y = U[1];
+    gsMatrix<real_t> K = gsMatrix<real_t>::Zero(4,4);
+    K(0,0) = mu - 3.0*x*x - b*y*y;   K(0,1) = -2.0*b*x*y;
+    K(1,0) = -2.0*b*x*y;             K(1,1) = mu - 3.0*y*y - b*x*x;
+    K(2,2) = 2.0;
+    K(3,3) = 3.0;
+    return K;
+}
+
+/// R = (mu*x - x^3 - b*x*y^2,  mu*y - y^3 - b*y*x^2,  2*z1,  3*z2), the exact residual (no noise).
+inline gsVector<real_t> roundoffFmuResidual(const gsVector<real_t> & U, real_t L, real_t b)
+{
+    const real_t x = U[0], y = U[1], z1 = U[2], z2 = U[3];
+    gsVector<real_t> R(4);
+    R[0] = L*x - x*x*x - b*x*y*y;
+    R[1] = L*y - y*y*y - b*y*x*x;
+    R[2] = 2.0*z1;
+    R[3] = 3.0*z2;
+    return R;
+}
+
+/// The deterministic noise direction eta-hat added to Forcing -- see the file header.
+inline gsVector<real_t> roundoffFmuNoise()
+{
+    gsVector<real_t> eta(4); eta << 0.1, -0.2, 0.7, -0.5;
+    return eta;
+}
+
+/// F7: the D4 pair (x,y) of fixture F1's axis/diagonal algebra without its w coupling, padded with
+/// two regular unknowns z1,z2 so that p = 3 < n = 4, as at the CH points. F_mu = (x,y,0,0) is
+/// EXACTLY zero, structurally, on the trivial branch U = 0 -- see the file header.
+inline AlmBranchProblem roundoffFmuBranchProblem(real_t b = 3.0, real_t noise = 1e-17)
+{
+    AlmBranchProblem p;
+    p.n = 4;
+    p.Jacobian = [b](const gsVector<real_t> & U, const real_t L, gsSparseMatrix<real_t> & K) -> bool
+    {
+        toSparseDense(roundoffFmuJacobianDense(U, L, b), K);
+        return true;
+    };
+    p.Forcing = [noise](const gsVector<real_t> & U, const real_t L, gsVector<real_t> & result) -> bool
+    {
+        GISMO_UNUSED(L);
+        const gsVector<real_t> eta = roundoffFmuNoise();
+        result.resize(4);
+        result << -U[0] - noise*eta[0], -U[1] - noise*eta[1], -noise*eta[2], -noise*eta[3];
+        return true;
+    };
+    p.Residual = [b](const gsVector<real_t> & U, real_t L) { return roundoffFmuResidual(U,L,b); };
+    return p;
 }
 
 // ---------------------------------------------------------------------------
