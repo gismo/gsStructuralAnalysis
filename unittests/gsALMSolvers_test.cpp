@@ -3426,6 +3426,71 @@ TEST(apalm_serial_solve_terminates_when_every_step_fails)
     CHECK(alm.calls() <= 25);    // ... via the arc-length floor of the FIRST load step
     // Only the seed survives: the branch is truncated, and no failed step is stored.
     CHECK_EQUAL(1, nsol);
+
+    // The truncated branch is stored via gsAPALMData::setData/init (gsAPALM.hpp:255-257),
+    // the same single-knot construction gsAPALMData's own direct-setData test below pins.
+    // getFlatTimes reads gsAPALM's own m_times, unrelated to gsAPALMData's internal xi
+    // knot vector; the parametric key is only visible through the stored gsAPALMData
+    // branch, reached here via the public getHierarchy()/branch() API.
+    const std::vector<real_t> & flatTimes = apalm.getFlatTimes(0);
+    CHECK_EQUAL(1, (index_t)flatTimes.size());
+    CHECK(math::isfinite(flatTimes[0]));
+
+    gsAPALMDataContainer<real_t,apalm_solution_t> hierarchy = apalm.getHierarchy();
+    apalm_solution_t stored;
+    const bool foundAtZero = hierarchy.branch(0).getReferenceByPar(0, stored);
+    CHECK(foundAtZero);
+}
+
+// ---------------------------------------------------------------------------
+// gsAPALMData::setData/init DIRECTLY, bypassing gsAPALM entirely: pins the
+// single-knot construction in gsAPALMData.hpp's setData() on its own contract,
+// independent of the arc-length loop the test above drives it through.
+// solution_t = std::pair<real_t,real_t> is one of the three types explicitly
+// instantiated in gsAPALM_.cpp; in a library build (GISMO_BUILD_LIB) this TU
+// does not see gsAPALMData.hpp, so other solution_t types would not link.
+// ---------------------------------------------------------------------------
+TEST(apalm_data_setdata_single_point_stores_xi_at_zero)
+{
+    typedef std::pair<real_t,real_t> data_solution_t;
+    const real_t t0 = 0.75;
+    const data_solution_t sol = std::make_pair((real_t)3.5,(real_t)7.25);
+
+    gsAPALMData<real_t,data_solution_t> data;
+    data.setData({t0},{sol});
+    data.init();
+
+    data_solution_t stored;
+    const bool found = data.getReferenceByPar(0, stored);
+    CHECK(found);
+    CHECK_CLOSE(sol.first,  stored.first,  1e-12);
+    CHECK_CLOSE(sol.second, stored.second, 1e-12);
+
+    std::vector<real_t> times;
+    std::vector<data_solution_t> solutions;
+    std::vector<index_t> levels;
+    std::tie(times,solutions,levels) = data.getFlatSolution();
+    CHECK_EQUAL(1, (index_t)times.size());
+    CHECK(math::isfinite(times[0]));
+    CHECK_CLOSE(t0, times[0], 1e-12);
+}
+
+// ---------------------------------------------------------------------------
+// setData({},{}) followed by init(): an empty branch initialises to an empty
+// queue. init() skips its interval loop when the parametric knot vector is
+// empty, so no iterator into the empty knot vector is ever formed.
+// ---------------------------------------------------------------------------
+TEST(apalm_data_setdata_empty_input_is_safe)
+{
+    typedef std::pair<real_t,real_t> data_solution_t;
+
+    gsAPALMData<real_t,data_solution_t> data;
+    data.setData(std::vector<real_t>{}, std::vector<data_solution_t>{});
+    data.init();
+
+    CHECK(data.empty());
+    CHECK_EQUAL(0, (index_t)data.nWaiting());
+    CHECK_EQUAL(0, (index_t)data.nActive());
 }
 
 // ===========================================================================

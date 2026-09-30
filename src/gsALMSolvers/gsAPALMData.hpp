@@ -38,8 +38,25 @@ m_dt(1.0)
 {
   // Initialize the knot vectors
   m_t = gsKnotVector<T>(times);
-  m_xi = m_t;
-  m_xi.transform(0,1);
+  // affineTransformTo() (called by transform()) reads *domainBegin()/*domainEnd(),
+  // which require size() > 2*deg+1; a knot vector with fewer than 2 knots never
+  // satisfies that, so the single- and zero-knot cases are built directly instead.
+  if (m_t.size() >= 2)
+  {
+    m_xi = m_t;
+    m_xi.transform(0,1);
+  }
+  else if (m_t.size() == 1)
+  {
+    // Same construction as addStartPoint()'s first point: insert xi=0 into a
+    // fresh (default-constructed) knot vector.
+    m_xi = gsKnotVector<T>();
+    m_xi.insert(0);
+  }
+  else // m_t.size()==0
+  {
+    m_xi = m_t; // both empty
+  }
 
   _defaultOptions();
 }
@@ -83,12 +100,18 @@ void gsAPALMData<T,solution_t>::init()
   m_queue.swap(queue);
 
   T low,upp;
-  for (typename gsKnotVector<T>::const_iterator it = m_xi.begin(); it != std::prev(m_xi.end()); )
+  // std::prev(end()) is undefined on an empty knot vector; skip the loop so no
+  // iterator is formed. For size()==1, begin()==prev(end()) and the loop runs
+  // zero times.
+  if (m_xi.size() != 0)
   {
-    low = *it;
-    it++;
-    upp = *it;
-    m_queue.push_back({low,upp,1});
+    for (typename gsKnotVector<T>::const_iterator it = m_xi.begin(); it != std::prev(m_xi.end()); )
+    {
+      low = *it;
+      it++;
+      upp = *it;
+      m_queue.push_back({low,upp,1});
+    }
   }
 
   this->_buildMap();
@@ -179,8 +202,28 @@ void gsAPALMData<T,solution_t>::setData(const std::vector<T> & times,const  std:
 {
   // Initialize the knot vectors
   m_t = gsKnotVector<T>(times);
-  m_xi = m_t;
-  m_xi.transform(0,1);
+  // affineTransformTo() (called by transform()) reads *domainBegin()/*domainEnd(),
+  // which require size() > 2*deg+1; a knot vector with fewer than 2 knots never
+  // satisfies that, so the single- and zero-knot cases are built directly instead.
+  if (m_t.size() >= 2)
+  {
+    m_xi = m_t;
+    m_xi.transform(0,1);
+  }
+  else if (m_t.size() == 1)
+  {
+    // Same construction as addStartPoint()'s first point: insert xi=0 into a
+    // fresh (default-constructed) knot vector.
+    m_xi = gsKnotVector<T>();
+    m_xi.insert(0);
+  }
+  else // m_t.size()==0
+  {
+    m_xi = m_t; // both empty
+  }
+
+  if (m_xi.size()==0)
+    return;
 
   auto sol0 = std::make_shared<solution_t>(solutions.at(0));
   m_solutions.insert({m_xi.at(0),sol0});
