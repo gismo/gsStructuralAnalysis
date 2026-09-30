@@ -156,7 +156,10 @@ gsALMBranching<T>::gsALMBranching(const BranchJacobian_t & jac, const gsVector<T
       and roundoff \f$O(\mathrm{eps}\|K\|/\varepsilon^2)\f$, minimised at
       \f$\varepsilon\sim\mathrm{eps}^{1/4}\f$ (thesis-errata "Numerical flags").
     Both steps are ABSOLUTE, in the units of U (and of L for the λ-derivatives) -- the same
-    convention as gsALMBase's BranchTangentPerturbation.
+    convention as gsALMBase's BranchTangentPerturbation -- until multiplied by the state-scale
+    factors s_U = max(‖U‖₂,FDScaleFloor), s_L = max(|L|,FDScaleFloor): with FDScaleFloor = 1 and
+    ‖U‖₂,|L| ≤ 1 (s_U = s_L = 1) every step is bit-identical to the unscaled form; otherwise the
+    perturbation is RELATIVE to the state, ≈ FDStep (resp. FDStep3) per entry.
 */
 template <class T>
 gsOptionList gsALMBranching<T>::defaultOptions()
@@ -165,8 +168,9 @@ gsOptionList gsALMBranching<T>::defaultOptions()
     opt.addInt ("MaxKernelDim", "Requested branch-point multiplicity; the iteration block has "
       "size p = min(MaxKernelDim+1,n), one extra column measuring the gap", 2);
     opt.addInt ("KernelMaxIt", "Maximum number of block (subspace) inverse-iteration sweeps", 50);
-    opt.addReal("KernelIterTol", "Block sweep stops once the rotation-blind subspace change drops "
-      "to this", 1e-8);
+    opt.addReal("KernelIterTol", "Block sweep stops once EITHER the rotation-blind full-block "
+      "subspace change drops to this, OR both the certified-kernel-span change and the trailing "
+      "singular values' relative change drop to this", 1e-8);
     opt.addReal("KernelTol", "Residual sigma_i/normK below which phi_i counts as a kernel vector. "
       "Must exceed the location error of (U*,L*): at a bisected point sigma ~= |dlambda/dL|*|L-L*|", 1e-6);
     opt.addReal("RangeTol", "The Ratio fallback's threshold: rangeResidual <= this decides F_mu in "
@@ -185,13 +189,23 @@ gsOptionList gsALMBranching<T>::defaultOptions()
       "to about |K|*|U| in magnitude, so its round-off is about c*eps*|K|*|U| with c the number of "
       "summed contributions per entry (c <~ 100 for FEM) and eps the machine epsilon; the default "
       "1e-12 ~= 4500*eps leaves a margin of ~50x over that round-off", 1e-12);
-    opt.addReal("FDStep", "Absolute step (units of U, or of L for the lambda-derivatives) for the "
-      "first-difference FD kit (Fmumu, FpsiMu, Fpsipsi). A central first difference has truncation "
-      "O(eps_step^2) and roundoff O(machineEps/eps_step), so the optimum is eps_step ~ machineEps^(1/3)",
+    opt.addReal("FDStep", "State-scaled step (units of U, or of L for the lambda-derivatives, "
+      "times s_U resp. s_L -- see FDScaleFloor) for the first-difference FD kit (Fmumu, FpsiMu, "
+      "Fpsipsi). A central first difference has truncation O(eps_step^2) and roundoff "
+      "O(machineEps/eps_step), so the optimum is eps_step ~ machineEps^(1/3)",
       math::pow(std::numeric_limits<T>::epsilon(), T(1)/T(3)));
-    opt.addReal("FDStep3", "Absolute step for D3F. A second difference has O(eps_step^2) "
+    opt.addReal("FDStep3", "State-scaled step (times s_U -- see FDScaleFloor) for D3F and "
+      "D3FMixed. A second difference has O(eps_step^2) "
       "truncation and O(machineEps/eps_step^2) roundoff, so the optimum is eps_step ~ machineEps^(1/4) "
       "(thesis-errata \"Numerical flags\")", math::pow(std::numeric_limits<T>::epsilon(), T(1)/T(4)));
+    opt.addReal("FDScaleFloor", "State-scale floor for the whole FD kit: s_U = max(|U|_2,FDScaleFloor), "
+      "s_L = max(|L|,FDScaleFloor); FDStep and FDStep3 are multiplied by s_U (displacement "
+      "steps) or s_L (load steps), so the relative perturbation per entry is ~= FDStep whenever "
+      "|U|_2 >= FDScaleFloor. Absolute (in the units of U, resp. L) below the floor -- meaningful "
+      "only for O(1)-scaled variables, the same convention as the ZeroForceTol floor max(|U|_2,1). "
+      "At U*=0 the floor governs, so a unit-2-norm perturbation shrinks like 1/sqrt(n) under mesh "
+      "refinement; keep FDScaleFloor proportional to sqrt(n) for a mesh comparison. A non-finite "
+      "or <= 0 value is InvalidInput, checked before any callback", T(1));
     return opt;
 }
 
@@ -295,6 +309,22 @@ bool gsALMBranching<T>::_isSelfAdjointOnly(const typename gsSparseSolver<T>::uPt
 
 template <class T>
 typename gsALMBranching<T>::status::type
+gsALMBranching<T>::_stepScale(const gsVector<T> & U, const T L, T & sU, T & sL) const
+{
+    // Guard runs BEFORE any callback in every FD-kit method: a bad FDScaleFloor or an overflowed
+    // norm must never reach a jac/forcing evaluation.
+    const T floor = static_cast<T>(m_options.getReal("FDScaleFloor"));
+    if (!math::isfinite(floor) || !(floor > T(0)))
+        return status::InvalidInput;
+    sU = math::max(U.norm(), floor);
+    sL = math::max(math::abs(L), floor);
+    if (!math::isfinite(sU) || !math::isfinite(sL)) // e.g. ||U||_2 overflowing from finite entries
+        return status::InvalidInput;
+    return status::Success;
+}
+
+template <class T>
+typename gsALMBranching<T>::status::type
 gsALMBranching<T>::_fail(analysis & result, typename status::type code) const
 {
     result.outcome      = code;
@@ -393,6 +423,12 @@ gsALMBranching<T>::computeKernel(const gsSparseMatrix<T> & K, bool transpose, ke
     T dist = std::numeric_limits<T>::max();
     bool converged = false;
     gsMatrix<T> W;
+    // State carried across sweeps for the two-clause stop rule: the previously certified
+    // dimension/columns and the previous sweep's ascending singular values.
+    index_t dPrev = -1;
+    gsMatrix<T> certPrev;
+    gsVector<T> sigmaPrev;
+    T certChange = std::numeric_limits<T>::max(), trailChange = std::numeric_limits<T>::max();
     for (index_t k = 0; k < KernelMaxIt; ++k)
     {
         if (k == 0)
@@ -407,15 +443,71 @@ gsALMBranching<T>::computeKernel(const gsSparseMatrix<T> & K, bool transpose, ke
         dist = (V - W*(W.transpose()*V)).norm();
         V = W;
         ++iterations;
-        if (dist <= KernelIterTol)
+
+        // Refined-Ritz on THIS sweep's V, every sweep: certifies the leading d_k columns and
+        // measures how they, and the residual gap beyond them, changed since the previous sweep.
+        // This is what lets the loop stop once the CERTIFIED kernel span and the trailing
+        // residual have both settled, even while a near-degenerate trailing pair keeps rotating
+        // inside its own eigenspace (dist alone never settles there) -- see the class doxygen.
+        // O(nnz*p + n*p^2) extra work per sweep, the same cost as the post-loop extraction below.
+        const gsMatrix<T> Zw = M * V;
+        if (!Zw.allFinite())
+            return status::InvalidInput; // same status as the identical post-loop guard below
+        typename gsMatrix<T>::JacobiSVD svdW = Zw.jacobiSvd(gsEigen::ComputeFullV);
+        const gsMatrix<T> & VsvdW = svdW.matrixV();
+        gsMatrix<T> VsvdWRev(p,p);
+        gsVector<T> sigmaK(p);
+        for (index_t i = 0; i != p; ++i)
+        {
+            VsvdWRev.col(i) = VsvdW.col(p-1-i);
+            sigmaK[i]       = svdW.singularValues()[p-1-i];
+        }
+        const gsMatrix<T> C = V * VsvdWRev; // this sweep's refined-Ritz block, ascending sigma
+
+        index_t dCur = 0;
+        while (dCur != p && (result.normK > T(0) ? sigmaK[dCur]/result.normK : T(0)) <= KernelTol)
+            ++dCur;
+        const gsMatrix<T> Cd = C.leftCols(dCur);
+
+        if (dCur == 0)
+            certChange = T(0);
+        else if (dPrev == dCur)
+            certChange = (certPrev - Cd*(Cd.transpose()*certPrev)).norm();
+        else
+            certChange = std::numeric_limits<T>::max(); // first sweep, or the certified d changed
+
+        if (dCur == p) // no trailing columns
+            trailChange = T(0);
+        else if (iterations == 1) // first sweep: no previous sigma to compare
+            trailChange = std::numeric_limits<T>::max();
+        else
+        {
+            T maxRel = 0;
+            for (index_t i = dCur; i != p; ++i)
+            {
+                const T sk  = sigmaK[i];
+                const T skm = sigmaPrev[i];
+                const T term = (sk == T(0) && skm == T(0)) ? T(0) : math::abs(sk - skm) / sk;
+                maxRel = math::max(maxRel, term);
+            }
+            trailChange = maxRel;
+        }
+
+        dPrev     = dCur;
+        certPrev  = Cd;
+        sigmaPrev = sigmaK;
+
+        if (dist <= KernelIterTol || (certChange <= KernelIterTol && trailChange <= KernelIterTol))
         {
             converged = true;
             break;
         }
     }
-    result.iterations     = iterations;
-    result.subspaceChange = dist;
-    result.converged      = converged;
+    result.iterations         = iterations;
+    result.subspaceChange     = dist;
+    result.converged          = converged;
+    result.certifiedChange    = certChange;
+    result.trailingSigmaChange= trailChange;
 
     // Refined-Ritz extraction: Z = M*V once, reused both for the SVD and (via linearity,
     // M*block = M*V*Vsvd = Z*Vsvd) for the Ritz values -- avoiding a second sparse-dense product.
@@ -627,6 +719,18 @@ gsALMBranching<T>::_analyse(const gsVector<T> & U, const T L, bool selfAdjoint,
         !math::isfinite(result.rangeResidualAbs) || !math::isfinite(result.v0TangentRelDiff))
         return _fail(result, status::InvalidInput);
 
+    // d = 0: K is non-singular, so R(K) = R^n and the range question is vacuous. Overrides the
+    // hybrid rule above, explicitly (the hybrid rule already reads "in range" at d == 0 too,
+    // since rangeResidual/rangeResidualNorm are both left at their 0 default, but that is an
+    // accident of the defaults, not a guarantee -- state it here rather than rely on it). Only
+    // reached on the Success path below: a call that fails at d = 0 keeps the rule the hybrid
+    // rule chose above.
+    if (d == 0)
+    {
+        result.rule       = rangeRule::NotApplicable;
+        result.FmuInRange = true;
+    }
+
     result.outcome = status::Success;
     return status::Success;
 }
@@ -661,6 +765,9 @@ gsALMBranching<T>::Fmumu(const gsVector<T> & U, const T L, gsVector<T> & result)
 {
     if (!U.allFinite() || !math::isfinite(L))
         return status::InvalidInput;
+    T sU, sL;
+    typename status::type sst = _stepScale(U, L, sU, sL); // before ANY callback, incl. the zero-result path
+    if (sst != status::Success) return sst;
     if (!m_forcing)
     {
         // F_mu is independent of L on the constant-Force path, so Fmumu is exactly zero -- but
@@ -673,7 +780,7 @@ gsALMBranching<T>::Fmumu(const gsVector<T> & U, const T L, gsVector<T> & result)
         result = gsVector<T>::Zero(U.size());
         return status::Success;
     }
-    const T eps = static_cast<T>(m_options.getReal("FDStep"));
+    const T eps = static_cast<T>(m_options.getReal("FDStep")) * sL;
     gsVector<T> fp, fm;
     typename status::type st = _forcingNeg(U, L+eps, fp);
     if (st != status::Success) return st;
@@ -695,12 +802,15 @@ gsALMBranching<T>::FpsiMu(const gsVector<T> & U, const T L, const gsVector<T> & 
     // fall through uncaught.
     if (!U.allFinite() || !math::isfinite(L) || !a.allFinite())
         return status::InvalidInput;
+    T sU, sL;
+    typename status::type sst = _stepScale(U, L, sU, sL); // before ANY callback, incl. the a==0 path
+    if (sst != status::Success) return sst;
     if (a.squaredNorm() == T(0))
     {
         result = gsVector<T>::Zero(U.size());
         return status::Success;
     }
-    const T eps = static_cast<T>(m_options.getReal("FDStep"));
+    const T eps = static_cast<T>(m_options.getReal("FDStep")) * sL;
     gsSparseMatrix<T> Jp, Jm;
     typename status::type st = _assemble(U, L+eps, Jp);
     if (st != status::Success) return st;
@@ -721,13 +831,16 @@ gsALMBranching<T>::Fpsipsi(const gsVector<T> & U, const T L, const gsVector<T> &
         return status::InvalidInput;
     if (!U.allFinite() || !math::isfinite(L) || !a.allFinite() || !b.allFinite())
         return status::InvalidInput;
+    T sU, sL;
+    typename status::type sst = _stepScale(U, L, sU, sL); // before ANY callback, incl. the a==0 path
+    if (sst != status::Success) return sst;
     if (a.squaredNorm() == T(0))
     {
         result = gsVector<T>::Zero(U.size());
         return status::Success;
     }
     const T eps = static_cast<T>(m_options.getReal("FDStep"));
-    const T h   = eps / a.norm();
+    const T h   = (eps*sU) / a.norm();
     gsSparseMatrix<T> Jp, Jm;
     typename status::type st = _assemble(U + h*a, L, Jp);
     if (st != status::Success) return st;
@@ -748,13 +861,16 @@ gsALMBranching<T>::D3F(const gsVector<T> & U, const T L, const gsVector<T> & a, 
         return status::InvalidInput;
     if (!U.allFinite() || !math::isfinite(L) || !a.allFinite() || !b.allFinite() || !c.allFinite())
         return status::InvalidInput;
+    T sU, sL;
+    typename status::type sst = _stepScale(U, L, sU, sL); // before ANY callback, incl. the a==0/b==0 path
+    if (sst != status::Success) return sst;
     if (a.squaredNorm() == T(0) || b.squaredNorm() == T(0))
     {
         result = gsVector<T>::Zero(U.size());
         return status::Success;
     }
     const T eps3 = static_cast<T>(m_options.getReal("FDStep3"));
-    const T h    = eps3 / math::max(a.norm(), b.norm());
+    const T h    = (eps3*sU) / math::max(a.norm(), b.norm());
     gsSparseMatrix<T> Jpp, Jpm, Jmp, Jmm;
     typename status::type st;
     st = _assemble(U + h*a + h*b, L, Jpp); if (st != status::Success) return st;
@@ -765,6 +881,474 @@ gsALMBranching<T>::D3F(const gsVector<T> & U, const T L, const gsVector<T> & a, 
     if (!result.allFinite())
         return status::InvalidInput;
     return status::Success;
+}
+
+template <class T>
+typename gsALMBranching<T>::status::type
+gsALMBranching<T>::D3FMixed(const gsVector<T> & U, const T L,
+                            const gsVector<T> & a, const T aL,
+                            const gsVector<T> & b, const T bL,
+                            const gsVector<T> & c, const T cL, gsVector<T> & result) const
+{
+    if (a.size() != U.size() || b.size() != U.size() || c.size() != U.size())
+        return status::InvalidInput;
+    if (!U.allFinite() || !math::isfinite(L) || !a.allFinite() || !b.allFinite() || !c.allFinite()
+        || !math::isfinite(aL) || !math::isfinite(bL) || !math::isfinite(cL))
+        return status::InvalidInput;
+    T sU, sL;
+    typename status::type sst = _stepScale(U, L, sU, sL); // before ANY callback, incl. the zero path
+    if (sst != status::Success) return sst;
+    if ((a.squaredNorm() == T(0) && aL == T(0)) || (b.squaredNorm() == T(0) && bL == T(0)))
+    {
+        result = gsVector<T>::Zero(U.size());
+        return status::Success;
+    }
+    const T eps3 = static_cast<T>(m_options.getReal("FDStep3"));
+    const T nuA  = math::max(a.norm(), math::abs(aL)*sU/sL);
+    const T nuB  = math::max(b.norm(), math::abs(bL)*sU/sL);
+    const T t    = (eps3*sU) / math::max(nuA, nuB);
+
+    // Jacobian half, assembled at exactly D3F's four points with exactly D3F's variable names
+    // and combined the SAME way -- (Jpp-Jpm-Jmp+Jmm)*c BEFORE dividing -- so this is bit-
+    // identical to D3F's `((Jpp - Jpm - Jmp + Jmm) * c) / (4*h*h)` whenever cL == 0 (aL = bL = 0
+    // already makes t == D3F's h and the four points collapse to D3F's U +/- h*a +/- h*b, L).
+    gsSparseMatrix<T> Jpp, Jpm, Jmp, Jmm;
+    typename status::type st;
+    st = _assemble(U + t*a + t*b, L + t*aL + t*bL, Jpp); if (st != status::Success) return st;
+    st = _assemble(U + t*a - t*b, L + t*aL - t*bL, Jpm); if (st != status::Success) return st;
+    st = _assemble(U - t*a + t*b, L - t*aL + t*bL, Jmp); if (st != status::Success) return st;
+    st = _assemble(U - t*a - t*b, L - t*aL - t*bL, Jmm); if (st != status::Success) return st;
+    gsVector<T> Gnum = (Jpp - Jpm - Jmp + Jmm) * c;
+
+    // F_mu half: the forcing calls are skipped entirely when cL == 0 (not multiplied by 0), which
+    // is what keeps the cL == 0 path bit-identical to D3F above (no forcing callback at all).
+    if (cL != T(0))
+    {
+        gsVector<T> fpp, fpm, fmp, fmm;
+        st = _forcingNeg(U + t*a + t*b, L + t*aL + t*bL, fpp); if (st != status::Success) return st;
+        st = _forcingNeg(U + t*a - t*b, L + t*aL - t*bL, fpm); if (st != status::Success) return st;
+        st = _forcingNeg(U - t*a + t*b, L - t*aL + t*bL, fmp); if (st != status::Success) return st;
+        st = _forcingNeg(U - t*a - t*b, L - t*aL - t*bL, fmm); if (st != status::Success) return st;
+        Gnum += cL * (fpp - fpm - fmp + fmm);
+    }
+    result = Gnum / (4*t*t);
+    if (!result.allFinite())
+        return status::InvalidInput;
+    return status::Success;
+}
+
+template <class T>
+void gsALMBranching<T>::_relationResiduals(const gsMatrix<T> & B, const gsMatrix<T> & a, const gsMatrix<T> & y,
+                                           gsVector<T> & rel, gsVector<T> & relScaled, T & maxRelScaled,
+                                           T & thesisMin, T & p, T & maxNormA)
+{
+    const T b1 = B(0,0), b3 = B(0,1), b2 = B(1,1);
+    const index_t k = a.cols() - 1;
+
+    rel.resize(k+2);
+    for (index_t i = 0; i <= k+1; ++i)
+    {
+        const T aPrev2 = (i-1 >= 0 && i-1 <= k) ? a(1,i-1) : T(0); // a_{i-1}^(k,2)
+        const T aCur2  = (i   <= k)             ? a(1,i)   : T(0); // a_i^(k,2)
+        const T aCur1  = (i   <= k)             ? a(0,i)   : T(0); // a_i^(k,1)
+        rel[i] = b1*aPrev2 + b3*aCur2 - b2*aCur1;
+    }
+
+    typename gsMatrix<T>::JacobiSVD svdB = B.jacobiSvd();
+    const T normB = svdB.singularValues()[0];
+
+    T maxY = 0;
+    for (index_t i = 0; i <= k; ++i)
+        maxY = math::max(maxY, y.col(i).norm());
+    const T S = normB * maxY;
+    relScaled    = (S > T(0)) ? gsVector<T>(rel / S) : gsVector<T>::Zero(k+2);
+    maxRelScaled = relScaled.cwiseAbs().maxCoeff();
+
+    const T m1 = math::abs(b2*a(0,0) - b3*a(1,0));
+    const T m2 = math::abs(a(1,k));
+    T m3 = std::numeric_limits<T>::max();
+    for (index_t i = 1; i <= k; ++i)
+        m3 = math::min(m3, math::abs(b1*a(1,i-1) + b3*a(1,i) - b2*a(0,i)));
+    thesisMin = math::min(m1, math::min(m2, m3));
+
+    const index_t N = 3600;
+    T maxAbsDet = 0;
+    maxNormA = 0;
+    for (index_t m = 0; m != N; ++m)
+    {
+        const T theta = static_cast<T>(m) * static_cast<T>(EIGEN_PI) / static_cast<T>(N);
+        const T c = math::cos(theta), s = math::sin(theta);
+        const gsVector<T> Be = B * (gsVector<T>(2) << c, s).finished();
+        gsVector<T> Ae = gsVector<T>::Zero(2);
+        for (index_t i = 0; i <= k; ++i)
+            Ae += a.col(i) * (math::pow(c, i) * math::pow(s, k-i));
+        maxAbsDet = math::max(maxAbsDet, math::abs(Be[0]*Ae[1] - Be[1]*Ae[0]));
+        maxNormA  = math::max(maxNormA, Ae.norm());
+    }
+    p = (normB > T(0)) ? maxAbsDet/normB : T(0);
+}
+
+template <class T>
+typename gsALMBranching<T>::status::type
+gsALMBranching<T>::_computeCoefficients(const gsVector<T> & U, const T L, const analysis & point,
+                                        coefficients & result) const
+{
+    result = coefficients();
+    result.FDStep  = static_cast<T>(m_options.getReal("FDStep"));
+    result.FDStep3 = static_cast<T>(m_options.getReal("FDStep3"));
+
+    T sU, sL;
+    typename status::type sst = _stepScale(U, L, sU, sL);
+    if (sst != status::Success) return sst;
+    result.stepScaleU = sU;
+    result.stepScaleL = sL;
+
+    if (point.right.basis.cols() != 2 || point.left.basis.cols() != 2 || !point.bordered)
+        return status::InvalidInput; // defensive: diagnose() only calls this at a Double point
+
+    const index_t n = U.size();
+    const gsVector<T> phi1 = point.right.basis.col(0), phi2 = point.right.basis.col(1);
+    const gsVector<T> psi1 = point.left.basis.col(0),  psi2 = point.left.basis.col(1);
+    const gsVector<T> & v0 = point.v0;
+
+    typename status::type st;
+
+    // ---- Degree 2 (Alg. 7.7 l.6-11, (7.54)). ------------------------------------------------
+    gsVector<T> y0v, y1v, y2v;
+    st = Fpsipsi(U, L, phi2, phi2, y0v); if (st != status::Success) return st; y0v *= T(0.5);
+    st = Fpsipsi(U, L, phi1, phi2, y1v); if (st != status::Success) return st;
+    st = Fpsipsi(U, L, phi1, phi1, y2v); if (st != status::Success) return st; y2v *= T(0.5);
+    result.y2.resize(n,3);
+    result.y2.col(0) = y0v; result.y2.col(1) = y1v; result.y2.col(2) = y2v;
+
+    gsVector<T> t1v, t2v, fpm1, fpm2;
+    st = Fpsipsi(U, L, phi1, v0, t1v); if (st != status::Success) return st;
+    st = FpsiMu (U, L, phi1, fpm1);    if (st != status::Success) return st;
+    t1v += fpm1;
+    st = Fpsipsi(U, L, phi2, v0, t2v); if (st != status::Success) return st;
+    st = FpsiMu (U, L, phi2, fpm2);    if (st != status::Success) return st;
+    t2v += fpm2;
+
+    gsVector<T> t0v, fpp0, fpm0, fmm0;
+    st = Fpsipsi(U, L, v0, v0, fpp0); if (st != status::Success) return st;
+    st = FpsiMu (U, L, v0, fpm0);     if (st != status::Success) return st;
+    st = Fmumu  (U, L, fmm0);         if (st != status::Success) return st;
+    t0v = T(0.5)*fpp0 + fpm0 + T(0.5)*fmm0;
+
+    result.t0 = t0v; result.t1 = t1v; result.t2 = t2v;
+
+    // ---- The (7.20) rotation, ALWAYS performed. ----------------------------------------------
+    const T g1 = psi1.dot(t1v), g2 = psi2.dot(t1v);
+    // Scaled hypot: the naive g1*g1+g2*g2 underflows to 0 for max(|g1|,|g2|) ~< 1e-154 (losing
+    // rotationDefined for a genuinely nonzero g) and overflows for max(|g1|,|g2|) ~> 1e154.
+    const T gscale = math::max(math::abs(g1), math::abs(g2));
+    const T gnorm  = (gscale > T(0))
+                    ? gscale*math::sqrt((g1/gscale)*(g1/gscale) + (g2/gscale)*(g2/gscale))
+                    : T(0);
+    result.rotationDefined = gnorm > T(0);
+    gsVector<T> phiL1, phiL2;
+    if (result.rotationDefined)
+    {
+        phiL1 = (g1*psi1 + g2*psi2) / gnorm;
+        phiL2 = (-g2*psi1 + g1*psi2) / gnorm;
+    }
+    else
+    {
+        phiL1 = psi1; phiL2 = psi2;
+    }
+    result.PhiLeft.resize(n,2);
+    result.PhiLeft.col(0) = phiL1; result.PhiLeft.col(1) = phiL2;
+
+    result.b1 = phiL1.dot(t1v);
+    result.b2 = phiL2.dot(t2v);
+    result.b3 = phiL1.dot(t2v);
+
+    gsMatrix<T> B(2,2);
+    B(0,0) = result.b1; B(0,1) = result.b3; B(1,0) = T(0); B(1,1) = result.b2;
+    result.B = B;
+
+    typename gsMatrix<T>::JacobiSVD svdB = B.jacobiSvd();
+    result.normB = svdB.singularValues()[0];
+    result.Bratio = (result.normB > T(0)) ? svdB.singularValues()[1]/result.normB : T(0);
+
+    const T nt1 = t1v.norm(), nt2 = t2v.norm();
+    result.b1Rel = (nt1 > T(0)) ? math::abs(result.b1)/nt1 : T(0);
+    result.b2Rel = (nt2 > T(0)) ? math::abs(result.b2)/nt2 : T(0);
+
+    gsMatrix<T> a2(2,3);
+    a2(0,0) = phiL1.dot(y0v); a2(1,0) = phiL2.dot(y0v);
+    a2(0,1) = phiL1.dot(y1v); a2(1,1) = phiL2.dot(y1v);
+    a2(0,2) = phiL1.dot(y2v); a2(1,2) = phiL2.dot(y2v);
+    result.a2 = a2;
+
+    T dummyMaxNormA2;
+    _relationResiduals(B, a2, result.y2, result.rel2, result.rel2Scaled, result.maxRel2Scaled,
+                       result.thesisMin2, result.p2, dummyMaxNormA2);
+
+    const T tau1 = phiL1.dot(t0v), tau2 = phiL2.dot(t0v);
+    result.t0Abs = math::max(math::abs(tau1), math::abs(tau2));
+
+    // ---- kappa, z, q (Alg. 7.7 l.29-36, second equation of (7.56)): a division guard, not a
+    // decision -- only when b2 != 0 exactly and the resulting kappa are finite. --------------
+    result.cubicComputed = false;
+    if (result.b2 != T(0))
+    {
+        const T kappa0 = -a2(1,0)/result.b2;
+        const T kappa1 = -a2(1,1)/result.b2;
+        if (math::isfinite(kappa0) && math::isfinite(kappa1))
+        {
+            result.cubicComputed = true;
+            result.kappa0 = kappa0;
+            result.kappa1 = kappa1;
+        }
+    }
+
+    // A non-finite DEGREE-2 number from finite inputs is InvalidInput (diagnose()'s contract) --
+    // checked on BOTH exit paths, not only after the degree-3 block, since the degree-2 fields
+    // are already fully reported even when cubicComputed is false. t0Effect is a degree-3
+    // quantity (see its doc) and is checked in degree3Ok.
+    const bool degree2Ok =
+        result.PhiLeft.allFinite() && result.y2.allFinite() &&
+        result.t0.allFinite() && result.t1.allFinite() && result.t2.allFinite() &&
+        math::isfinite(result.b1) && math::isfinite(result.b2) && math::isfinite(result.b3) &&
+        math::isfinite(result.normB) && math::isfinite(result.Bratio) &&
+        math::isfinite(result.b1Rel) && math::isfinite(result.b2Rel) &&
+        result.a2.allFinite() && result.rel2.allFinite() && result.rel2Scaled.allFinite() &&
+        math::isfinite(result.maxRel2Scaled) && math::isfinite(result.thesisMin2) && math::isfinite(result.p2) &&
+        math::isfinite(result.t0Abs);
+    if (!degree2Ok)
+        return status::InvalidInput;
+
+    if (!result.cubicComputed)
+        return status::Success; // degree-2 block only, as documented
+
+    // Snapshot of the degree-2-only state (every degree-3 field is still at its coefficients()
+    // default set by `result = coefficients()` above, and t0Effect is 0 until set after the
+    // degree-3 block succeeds). A huge but finite kappa = -a^(2,2)/b2 at a tiny non-zero b2 can
+    // overflow the degree-3 quantities below (kappa^2 in z, the kit calls); when that happens the
+    // degree-3 block is dropped by restoring this snapshot, keeping the degree-2 fields with
+    // Success rather than failing the whole call.
+    coefficients degree2Only = result;
+    degree2Only.cubicComputed = false;
+    degree2Only.kappa0 = T(0);
+    degree2Only.kappa1 = T(0);
+
+    const T kappa0 = result.kappa0, kappa1 = result.kappa1;
+
+    gsVector<T> z0v = y0v + kappa0*t2v + kappa0*kappa0*t0v;
+    gsVector<T> z1v = y1v + kappa0*t1v + kappa1*t2v + T(2)*kappa0*kappa1*t0v;
+    gsVector<T> z2v = y2v + kappa1*t1v + kappa1*kappa1*t0v;
+    result.z2.resize(n,3);
+    result.z2.col(0) = z0v; result.z2.col(1) = z1v; result.z2.col(2) = z2v;
+
+    const gsVector<T> q0v = kappa0*v0 + phi2;
+    const gsVector<T> q1v = kappa1*v0 + phi1;
+    result.q1.resize(n,2);
+    result.q1.col(0) = q0v; result.q1.col(1) = q1v;
+
+    // A huge but finite kappa overflows z (kappa^2 terms) or q before this point; that is an
+    // overflow of a degree-3 quantity, not a failure -- drop the degree-3 block and report the
+    // degree-2 fields with Success instead.
+    if (!z0v.allFinite() || !z1v.allFinite() || !z2v.allFinite() || !q0v.allFinite() || !q1v.allFinite())
+    {
+        result = degree2Only;
+        return status::Success;
+    }
+
+    // ---- Three extra back-solves on the ONE stored factorisation (7.49). --------------------
+    // point.bordered was already factorised successfully (v0Computed), and each right-hand side
+    // here is finite (the gate above) and of the matching size, so gsALMBorderedSolver::solve can
+    // only return false on a non-finite solution (its contract, .h:72-76) -- an overflow, not a
+    // factorisation failure. Drop the degree-3 block rather than fail the whole call.
+    gsVector<T> v0b, v1b, v2b, c0b, c1b, c2b;
+    if (!point.bordered->solve(-z0v, v0b, c0b)) { result = degree2Only; return status::Success; }
+    if (!point.bordered->solve(-z1v, v1b, c1b)) { result = degree2Only; return status::Success; }
+    if (!point.bordered->solve(-z2v, v2b, c2b)) { result = degree2Only; return status::Success; }
+    result.v2.resize(n,3);
+    result.v2.col(0) = v0b; result.v2.col(1) = v1b; result.v2.col(2) = v2b;
+    result.v2Multiplier.resize(2,3);
+    result.v2Multiplier.col(0) = c0b; result.v2Multiplier.col(1) = c1b; result.v2Multiplier.col(2) = c2b;
+
+    // ---- Degree 3, F_PsiPsi[(q;kappa),(v;0)] = Fpsipsi(q,v) + kappa*FpsiMu(v) (kappa == 0
+    // skips the FpsiMu call rather than multiplying by 0). ------------------------------------
+    auto FPsiPsiQV = [this, &U, L](const gsVector<T> & q, T kappa, const gsVector<T> & v,
+                                    gsVector<T> & out) -> typename status::type
+    {
+        typename status::type s2 = this->Fpsipsi(U, L, q, v, out);
+        if (s2 != status::Success) return s2;
+        if (kappa != T(0))
+        {
+            gsVector<T> fm;
+            s2 = this->FpsiMu(U, L, v, fm);
+            if (s2 != status::Success) return s2;
+            out += kappa*fm;
+        }
+        return status::Success;
+    };
+
+    // U, L and FDScaleFloor were already validated by the degree-2 kit calls, and every argument
+    // here is finite (the z/q gate above, and a successful back-solve is finite by construction),
+    // so InvalidInput from any of the ten degree-3 kit calls below (this group and D3FMixed's)
+    // can only mean a non-finite intermediate or result: an overflow (e.g. ||q|| overflowing makes
+    // a step size h = 0 and the resulting difference 0/0), or a non-finite Jacobian returned by the
+    // jac callback at one of these larger FD points, which cannot be told apart from an overflow
+    // here. Drop the degree-3 block rather than fail the whole call; any other non-Success status
+    // (AssemblyFailed: a jac/forcing callback failed, threw or returned the wrong size) is
+    // returned as-is.
+    gsVector<T> ff0, ff1a, ff1b, ff2a, ff2b, ff3;
+    st = FPsiPsiQV(q0v, kappa0, v0b, ff0); // F_PsiPsi[Q0,V0]
+    if (st == status::InvalidInput) { result = degree2Only; return status::Success; }
+    if (st != status::Success) return st;
+    st = FPsiPsiQV(q0v, kappa0, v1b, ff1a); // F_PsiPsi[Q0,V1]
+    if (st == status::InvalidInput) { result = degree2Only; return status::Success; }
+    if (st != status::Success) return st;
+    st = FPsiPsiQV(q1v, kappa1, v0b, ff1b); // F_PsiPsi[Q1,V0]
+    if (st == status::InvalidInput) { result = degree2Only; return status::Success; }
+    if (st != status::Success) return st;
+    st = FPsiPsiQV(q0v, kappa0, v2b, ff2a); // F_PsiPsi[Q0,V2]
+    if (st == status::InvalidInput) { result = degree2Only; return status::Success; }
+    if (st != status::Success) return st;
+    st = FPsiPsiQV(q1v, kappa1, v1b, ff2b); // F_PsiPsi[Q1,V1]
+    if (st == status::InvalidInput) { result = degree2Only; return status::Success; }
+    if (st != status::Success) return st;
+    st = FPsiPsiQV(q1v, kappa1, v2b, ff3); // F_PsiPsi[Q1,V2]
+    if (st == status::InvalidInput) { result = degree2Only; return status::Success; }
+    if (st != status::Success) return st;
+
+    const gsVector<T> y3FF0 = ff0;
+    const gsVector<T> y3FF1 = ff1a + ff1b;
+    const gsVector<T> y3FF2 = ff2a + ff2b;
+    const gsVector<T> y3FF3 = ff3;
+
+    gsVector<T> d0, d1, d2, d3;
+    st = D3FMixed(U, L, q0v,kappa0, q0v,kappa0, q0v,kappa0, d0);
+    if (st == status::InvalidInput) { result = degree2Only; return status::Success; }
+    if (st != status::Success) return st;
+    st = D3FMixed(U, L, q0v,kappa0, q0v,kappa0, q1v,kappa1, d1);
+    if (st == status::InvalidInput) { result = degree2Only; return status::Success; }
+    if (st != status::Success) return st;
+    st = D3FMixed(U, L, q1v,kappa1, q1v,kappa1, q0v,kappa0, d2);
+    if (st == status::InvalidInput) { result = degree2Only; return status::Success; }
+    if (st != status::Success) return st;
+    st = D3FMixed(U, L, q1v,kappa1, q1v,kappa1, q1v,kappa1, d3);
+    if (st == status::InvalidInput) { result = degree2Only; return status::Success; }
+    if (st != status::Success) return st;
+
+    const gsVector<T> y3D30 = d0/T(6);
+    const gsVector<T> y3D31 = d1/T(2);
+    const gsVector<T> y3D32 = d2/T(2);
+    const gsVector<T> y3D33 = d3/T(6);
+
+    result.y3FF.resize(n,4);
+    result.y3FF.col(0)=y3FF0; result.y3FF.col(1)=y3FF1; result.y3FF.col(2)=y3FF2; result.y3FF.col(3)=y3FF3;
+    result.y3D3.resize(n,4);
+    result.y3D3.col(0)=y3D30; result.y3D3.col(1)=y3D31; result.y3D3.col(2)=y3D32; result.y3D3.col(3)=y3D33;
+    result.y3 = result.y3FF + result.y3D3;
+
+    gsMatrix<T> a3(2,4), a3FF(2,4), a3D3(2,4);
+    for (index_t i = 0; i != 4; ++i)
+    {
+        a3(0,i)   = phiL1.dot(result.y3.col(i));   a3(1,i)   = phiL2.dot(result.y3.col(i));
+        a3FF(0,i) = phiL1.dot(result.y3FF.col(i)); a3FF(1,i) = phiL2.dot(result.y3FF.col(i));
+        a3D3(0,i) = phiL1.dot(result.y3D3.col(i)); a3D3(1,i) = phiL2.dot(result.y3D3.col(i));
+    }
+    result.a3 = a3; result.a3FF = a3FF; result.a3D3 = a3D3;
+
+    gsMatrix<T> cancel(2,4);
+    for (index_t r = 0; r != 2; ++r)
+        for (index_t c = 0; c != 4; ++c)
+        {
+            const T ffv = a3FF(r,c), d3v = a3D3(r,c);
+            const T num = math::abs(ffv + d3v), den = math::abs(ffv) + math::abs(d3v);
+            cancel(r,c) = (den > T(0)) ? num/den : T(1);
+        }
+    result.a3Cancellation = cancel;
+
+    T maxNormA3;
+    _relationResiduals(B, a3, result.y3, result.rel3, result.rel3Scaled, result.maxRel3Scaled,
+                       result.thesisMin3, result.p3, maxNormA3);
+
+    result.d4Residual = T(4)*result.p3*result.normB;
+    result.d4ResidualScaled = (result.normB > T(0) && maxNormA3 > T(0))
+                             ? result.d4Residual/(result.normB*maxNormA3) : T(0);
+
+    const T muStarVal = (result.normB > T(0) && result.p3 > T(0))
+                      ? (result.p2*result.p2)/(result.p3*result.normB) : T(0);
+    result.muStarDefined = (result.normB > T(0) && result.p3 > T(0)) && math::isfinite(muStarVal);
+    result.muStar        = result.muStarDefined ? muStarVal : T(0);
+
+    // t0Effect is a degree-3 quantity (see its doc): computed only once the degree-3 block has
+    // run to completion (cubicComputed is true here).
+    result.t0Effect = (result.normB > T(0))
+                     ? T(2)*math::max(math::abs(result.kappa0),math::abs(result.kappa1))*result.t0Abs/result.normB
+                     : T(0);
+
+    // Degree-3 finiteness check: a non-finite entry drops the degree-3 block (below) rather than
+    // failing the call. muStar/muStarDefined are excluded by construction (never store infinity,
+    // see their doc).
+    const bool degree3Ok =
+        math::isfinite(result.kappa0) && math::isfinite(result.kappa1) &&
+        result.z2.allFinite() && result.q1.allFinite() && result.v2.allFinite() && result.v2Multiplier.allFinite() &&
+        result.y3.allFinite() && result.y3FF.allFinite() && result.y3D3.allFinite() &&
+        result.a3.allFinite() && result.a3FF.allFinite() && result.a3D3.allFinite() && result.a3Cancellation.allFinite() &&
+        result.rel3.allFinite() && result.rel3Scaled.allFinite() &&
+        math::isfinite(result.maxRel3Scaled) && math::isfinite(result.thesisMin3) && math::isfinite(result.p3) &&
+        math::isfinite(result.d4Residual) && math::isfinite(result.d4ResidualScaled) &&
+        math::isfinite(result.t0Effect);
+    if (!degree3Ok)
+    {
+        // A finite kappa can still make a downstream degree-3 quantity (e.g. p3, d4Residual,
+        // t0Effect) overflow -- the same overflow case as the z/q gate and the kit calls above,
+        // so it drops the degree-3 block instead of failing the whole call.
+        result = degree2Only;
+        return status::Success;
+    }
+
+    return status::Success;
+}
+
+template <class T>
+typename gsALMBranching<T>::status::type
+gsALMBranching<T>::_diagnose(const gsVector<T> & U, const T L, bool selfAdjoint,
+                             const gsVector<T> * tangentU0, const T tangentL0, diagnostics & result) const
+{
+    result = diagnostics();
+    const typename status::type ast = _analyse(U, L, selfAdjoint, tangentU0, tangentL0, result.point);
+    result.outcome = ast;
+    if (ast != status::Success)
+        return ast;
+
+    if (result.point.type != pointType::Double || !result.point.v0Computed)
+        return status::Success; // computed stays false, per diagnostics()'s default
+
+    typename status::type cst = _computeCoefficients(U, L, result.point, result.fine);
+    if (cst != status::Success) { result.outcome = cst; return cst; }
+
+    // coarse: SAME analyse() result (kernel, v^(0), factorisation), FDStep/FDStep3 x4.
+    gsALMBranching<T> coarse = *this;
+    coarse.options().setReal("FDStep",  coarse.options().getReal("FDStep")  * T(4));
+    coarse.options().setReal("FDStep3", coarse.options().getReal("FDStep3") * T(4));
+    cst = coarse._computeCoefficients(U, L, result.point, result.coarse);
+    if (cst != status::Success) { result.outcome = cst; return cst; }
+
+    result.computed = true;
+    result.outcome  = status::Success;
+    return status::Success;
+}
+
+template <class T>
+typename gsALMBranching<T>::status::type
+gsALMBranching<T>::diagnose(const gsVector<T> & U, const T L, bool selfAdjoint, diagnostics & result) const
+{
+    return _diagnose(U, L, selfAdjoint, nullptr, T(0), result);
+}
+
+template <class T>
+typename gsALMBranching<T>::status::type
+gsALMBranching<T>::diagnose(const gsVector<T> & U, const T L, bool selfAdjoint,
+                            const gsVector<T> & tangentU0, const T tangentL0, diagnostics & result) const
+{
+    return _diagnose(U, L, selfAdjoint, &tangentU0, tangentL0, result);
 }
 
 } // namespace gismo

@@ -30,6 +30,10 @@ namespace gismo
 	enum struct gsStatus;
 	template <class T> struct gsStructuralAnalysisOps;
 
+	// gsALMBase<real_t>::branchPointDiagnostics uses gsALMBranching<real_t>, so the helpers are
+	// instantiated first: an implicit instantiation before the explicit one drops the export attribute.
+	CLASS_TEMPLATE_INST gsALMBorderedSolver<real_t>;
+	CLASS_TEMPLATE_INST gsALMBranching<real_t>;
 	CLASS_TEMPLATE_INST gsALMBase<real_t>;
 	CLASS_TEMPLATE_INST gsALMLoadControl<real_t>;
 	CLASS_TEMPLATE_INST gsALMRiks<real_t>;
@@ -37,6 +41,4 @@ namespace gismo
 	CLASS_TEMPLATE_INST gsALMConsistentCrisfield<real_t>;
 	CLASS_TEMPLATE_INST gsALMLandscape<real_t>;
 	CLASS_TEMPLATE_INST gsALMExploration<real_t>;
-	CLASS_TEMPLATE_INST gsALMBorderedSolver<real_t>;
-	CLASS_TEMPLATE_INST gsALMBranching<real_t>;
 }

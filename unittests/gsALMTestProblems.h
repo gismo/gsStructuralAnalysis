@@ -167,6 +167,54 @@
     t*(mu + t + c*w) = 0, independent of k. For t != 0 this gives (1+c)*mu = -t - c*t^2 and
     w = mu + t^2.
 
+    == Fixture F2s (d3w, mu-coupling scaled) ==
+    Fixture F2 with the mu-coupling scaled by sMu, used to drive kappa = -a^(2,2)/b^(2) arbitrarily
+    large at a fixed, well-conditioned degree-2 block:
+        R = (sMu*mu*x + x^2 - y^2 + c*x*w,  sMu*mu*y - 2*x*y + c*y*w,  w - mu - x^2 - y^2)
+        J = [ [ sMu*mu+2x+cw, -2y,          cx ],
+              [ -2y,          sMu*mu-2x+cw, cy ],
+              [ -2x,          -2y,          1  ] ]
+        F_mu = (sMu*x, sMu*y, -1),  forcing = (-sMu*x, -sMu*y, 1).
+    sMu = 1 reproduces fixture F2 exactly (same expression trees, same coefficient order). Branch
+    point (0,0,0;0), J = diag(0,0,1) for EVERY sMu (the mu-coupling vanishes with U = 0), the same
+    critical directions e1,e2 as F2. The degree-2 F_psipsi block only ever contracts kernel-plane
+    directions (zero w-component), and d3wFpsipsiClosed's c-terms vanish there, so the degree-2
+    block (a2, hence p2 and the relation residuals) is EXACTLY the F2 closed form, independent of
+    BOTH c and sMu: only F_psi,mu -- hence t1, t2, kappa -- depends on sMu.
+    At U = 0, F_psi,mu a = sMu*(a1,a2,0) (the mu-derivative of J is sMu*diag(1,1,0)), so
+    t_a = F_psipsi[phi_a,v0] + sMu*phi_a = (c+sMu)*phi_a (F_psipsi[phi_a,e3] = c*phi_a, the same
+    identity fixture F2 uses with sMu = 1). Hence b1 = b2 = c+sMu: as sMu -> 0 at a fixed a2, kappa
+    = -a2^(2,2)/b2 blows up like sMu^-1 while the degree-2 block itself stays exactly the F2 one --
+    the "huge but finite kappa" scenario the degree-3 z/q finiteness guard drops rather than fails.
+    F_psipsi[v0,v0] = 0, F_psi,mu(v0)
+    = sMu*diag(1,1,0)*e3 = 0 and F_mu,mu = 0 identically (the forcing does not depend on L), for
+    EVERY c and sMu, so t0 = 0 exactly: kappa^2*t0 is an exact inf*0 = NaN once kappa^2 overflows
+    (kappa itself, at sMu = 1e-200, is a finite but huge ~1e200), which is what makes the degree-3
+    z/q finiteness gate trigger rather than an ordinary large-but-finite result.
+
+    == Fixture F2e (d3w cubic, non-radial degree-3 term) ==
+    Fixture F2 with the quadratic amplitude scaled by g and a Z3-breaking cubic e*x^3 added to R[0]:
+        R = ( mu*x + g*(x^2-y^2) + c*x*w + e*x^3,   mu*y - 2*g*x*y + c*y*w,   w - mu - x^2 - y^2 )
+        J = [ [ mu+2*g*x+c*w+3*e*x^2,  -2*g*y,             c*x ],
+              [ -2*g*y,                 mu-2*g*x+c*w,       c*y ],
+              [ -2*x,                   -2*y,               1  ] ]
+        F_mu = (x,y,-1),  forcing = (-x,-y,1) (independent of L), same as fixture F2.
+    (e,g) = (0,1) gives fixture F2's VALUES, not its expression trees.
+
+    Used because fixture F2's own p3 (hence muStar) is round-off, not a genuine cubic amplitude, and
+    no Z3-equivariant fix exists: at U* = 0 (tangent (0,0,1)) F2 has F_psi = diag(0,0,1), v^(0) = e3,
+    B = sigma*I (sigma = 1+c), and the degree-2 back-solves give v^(2)_0 = v^(2)_2 = e3, v^(2)_1 = 0 --
+    the e3 parts of -z^(2) (the w-row -x^2-y^2). F_psipsi[q,e3] = c*(in-plane part of q) for every q
+    and F_psipsi[e3,e3] = F_psi,mu e3 = 0, so y3FF = (c*phi2,c*phi1,c*phi2,c*phi1); R is exactly
+    quadratic in U so D^3R === 0 and y3D3 = 0. Hence A3(u) = c*|u|^2*u, u = alpha1*phi1+alpha2*phi2:
+    RADIAL, so det[B*e(theta),A3(e(theta))] === 0 identically and p3 is pure round-off. The only cubic
+    invariant under F2's z -> omega*z symmetry is a multiple of |z|^2*z, ALSO radial with B = sigma*I,
+    so adding one would not fix this -- only a non-radial cubic does. e*x^3 in R[0] is that term: it
+    keeps the reflection y -> -y equivariance of R (R[0] and R[2] stay even in y, R[1] stays odd in
+    y, exactly as on fixture F2) but breaks Z3.
+    The closed forms for p2, p3, muStar and a3 on this fixture are pinned in
+    gsALMBranching_test.cpp, d3w_cubic_diagnose_mustar_closed_form.
+
     == Fixture F3 (two-cylinder, the thesis multiplicity-1 point) ==
         R = (x^2 + L^2 - 1,  y^2 + L^2 - 1),  J = diag(2x,2y),  F_mu = (2L,2L).
     At (0,0;1): J = 0 (explicit zero diagonal, kept structural through toSparseDense) and
@@ -468,6 +516,100 @@ inline AlmBranchProblem d3wBranchProblem(real_t c = 0.5, bool honourL = true)
         return true;
     };
     p.Residual = [c](const gsVector<real_t> & U, real_t L) { return d3wResidual(U,L,c); };
+    return p;
+}
+
+// ---------------------------------------------------------------------------
+// Fixture F2s (d3w, mu-coupling scaled): fixture F2 with F_mu scaled by sMu. See the file header.
+// ---------------------------------------------------------------------------
+inline gsMatrix<real_t> d3wScaledMuJacobianDense(const gsVector<real_t> & U, real_t mu, real_t sMu, real_t c)
+{
+    const real_t x = U[0], y = U[1], w = U[2];
+    gsMatrix<real_t> K(3,3);
+    K(0,0) = sMu*mu + 2.0*x + c*w;   K(0,1) = -2.0*y;                  K(0,2) = c*x;
+    K(1,0) = -2.0*y;                 K(1,1) = sMu*mu - 2.0*x + c*w;    K(1,2) = c*y;
+    K(2,0) = -2.0*x;                 K(2,1) = -2.0*y;                  K(2,2) = 1.0;
+    return K;
+}
+
+/// R = (sMu*mu*x + x^2 - y^2 + c*x*w,  sMu*mu*y - 2*x*y + c*y*w,  w - mu - x^2 - y^2).
+inline gsVector<real_t> d3wScaledMuResidual(const gsVector<real_t> & U, real_t L, real_t sMu, real_t c)
+{
+    const real_t x = U[0], y = U[1], w = U[2];
+    gsVector<real_t> R(3);
+    R[0] = sMu*L*x + x*x - y*y + c*x*w;
+    R[1] = sMu*L*y - 2.0*x*y + c*y*w;
+    R[2] = w - L - x*x - y*y;
+    return R;
+}
+
+/// F2s: fixture F2 with the mu-coupling scaled by sMu, n = 3. sMu = 1 reproduces
+/// d3wBranchProblem(c) exactly. With honourL == false, only the JACOBIAN is assembled at mu = 0.
+inline AlmBranchProblem d3wScaledMuBranchProblem(real_t sMu, real_t c = 0.5, bool honourL = true)
+{
+    AlmBranchProblem p;
+    p.n = 3;
+    p.Jacobian = [sMu,c,honourL](const gsVector<real_t> & U, const real_t L, gsSparseMatrix<real_t> & K) -> bool
+    {
+        toSparseDense(d3wScaledMuJacobianDense(U, honourL ? L : 0.0, sMu, c), K);
+        return true;
+    };
+    p.Forcing = [sMu](const gsVector<real_t> & U, const real_t L, gsVector<real_t> & result) -> bool
+    {
+        GISMO_UNUSED(L);
+        result.resize(3);
+        result << -sMu*U[0], -sMu*U[1], 1.0;
+        return true;
+    };
+    p.Residual = [sMu,c](const gsVector<real_t> & U, real_t L) { return d3wScaledMuResidual(U,L,sMu,c); };
+    return p;
+}
+
+// ---------------------------------------------------------------------------
+// Fixture F2e (d3w cubic): fixture F2 with the quadratic amplitude scaled by g and a Z3-breaking
+// cubic e*x^3 added to R[0]. See the file header.
+// ---------------------------------------------------------------------------
+inline gsMatrix<real_t> d3wCubicJacobianDense(const gsVector<real_t> & U, real_t mu, real_t e, real_t g, real_t c)
+{
+    const real_t x = U[0], y = U[1], w = U[2];
+    gsMatrix<real_t> K(3,3);
+    K(0,0) = mu + 2.0*g*x + c*w + 3.0*e*x*x;   K(0,1) = -2.0*g*y;              K(0,2) = c*x;
+    K(1,0) = -2.0*g*y;                         K(1,1) = mu - 2.0*g*x + c*w;    K(1,2) = c*y;
+    K(2,0) = -2.0*x;                           K(2,1) = -2.0*y;               K(2,2) = 1.0;
+    return K;
+}
+
+/// R = (mu*x + g*(x^2-y^2) + c*x*w + e*x^3,  mu*y - 2*g*x*y + c*y*w,  w - mu - x^2 - y^2).
+inline gsVector<real_t> d3wCubicResidual(const gsVector<real_t> & U, real_t L, real_t e, real_t g, real_t c)
+{
+    const real_t x = U[0], y = U[1], w = U[2];
+    gsVector<real_t> R(3);
+    R[0] = L*x + g*(x*x - y*y) + c*x*w + e*x*x*x;
+    R[1] = L*y - 2.0*g*x*y + c*y*w;
+    R[2] = w - L - x*x - y*y;
+    return R;
+}
+
+/// F2e: fixture F2 with the quadratic amplitude g and a Z3-breaking cubic e*x^3, n = 3. (e,g) =
+/// (0,1) reproduces d3wBranchProblem(c)'s VALUES (not its expression trees). With honourL == false,
+/// only the JACOBIAN is assembled at mu = 0.
+inline AlmBranchProblem d3wCubicBranchProblem(real_t e, real_t g, real_t c = 0.5, bool honourL = true)
+{
+    AlmBranchProblem p;
+    p.n = 3;
+    p.Jacobian = [e,g,c,honourL](const gsVector<real_t> & U, const real_t L, gsSparseMatrix<real_t> & K) -> bool
+    {
+        toSparseDense(d3wCubicJacobianDense(U, honourL ? L : 0.0, e, g, c), K);
+        return true;
+    };
+    p.Forcing = [](const gsVector<real_t> & U, const real_t L, gsVector<real_t> & result) -> bool
+    {
+        GISMO_UNUSED(L);
+        result.resize(3);
+        result << -U[0], -U[1], 1.0;
+        return true;
+    };
+    p.Residual = [e,g,c](const gsVector<real_t> & U, real_t L) { return d3wCubicResidual(U,L,e,g,c); };
     return p;
 }
 

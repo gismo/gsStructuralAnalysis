@@ -23,6 +23,7 @@
 #endif
 #include <gsIO/gsOptionList.h>
 #include <gsStructuralAnalysis/src/gsStructuralAnalysisTools/gsStructuralAnalysisTypes.h>
+#include <gsStructuralAnalysis/src/gsALMSolvers/gsALMBranching.h>
 
 namespace gismo
 {
@@ -836,6 +837,55 @@ public:
                          const gsVector<T> & phi1,
                          const gsVector<T> & tangentU0, const T & tangentL0,
                          gsVector<T> & tau1U, T & tau1L);
+
+    /**
+     * @brief      Binds a gsALMBranching<T> helper to this solver's own callbacks and runs
+     *             its diagnose() at a double branch point (U*,L*) -- the m = 2 reduced-system
+     *             coefficients of Wouters (2019) Sec. 7.6.1, reported with no decision applied
+     *             (see gsALMBranching::diagnose()).
+     *
+     * Binds, freshly, every call:
+     * - **jac**: a lambda calling \a _assembleBranchJacobian(U,L,K) -- the same F9 hook
+     *   \a computeBranchTangent uses, honouring L when a subclass overrides it.
+     *   The helper therefore uses \f$F_\psi=\mathrm{jac}(U,L)\f$ and \f$F_\mu=-f\f$.
+     * - **forcing**: \a m_forcingFun when set (the helper's general constructor); otherwise the
+     *   helper's constant constructor with \a m_forcing, so the helper computes
+     *   \f$F_\mu=-\mathrm{forcing}\f$, the sign convention \a computeForcing's doxygen states.
+     *   Deliberately NOT \a computeForcing(U,L): that writes the scratch member
+     *   \a m_forcingEval and throws \c 2 on failure, while the raw callback has no side effect
+     *   and the helper already validates its size and catches exceptions.
+     * - **selfAdjoint**: \a _solverIsSelfAdjoint().
+     * - **solver name**: \c m_options.getString("Solver").
+     *
+     * @param[in]  Ustar             The branch point (displacements)
+     * @param[in]  Lstar             The branch point (load factor)
+     * @param[in]  tangentU0         The incoming tangent/secant, displacement part
+     * @param[in]  tangentL0         The incoming tangent/secant, load part
+     * @param[out] result            The diagnostics() -- see gsALMBranching::diagnose()
+     * @param[in]  branchingOptions  Overrides for the helper's OWN option set (unknown keys
+     *                               ignored, gsOptionList::ignoreIfUnknown); gsALMBase's own
+     *                               options are untouched
+     *
+     * @return     The outcome, see gsALMBranching::status.
+     *
+     * @note Purity contract: \c m_U, \c m_L, \c m_V, \c m_Vleft, \c m_jacMat, \c m_SPModeError,
+     *       \c m_solver's factorisation, \c m_forcingEval and \c m_note are untouched BY
+     *       CONSTRUCTION -- the helper owns its own solver and bordered LU, and reads no
+     *       gsALMBase member. The only gsALMBase code this method runs is
+     *       \a _assembleBranchJacobian (whose override contract already forbids touching
+     *       gsALMBase state, see its doxygen) and the \c const \a _solverIsSelfAdjoint().
+     *
+     * @warning the default \a _assembleBranchJacobian IGNORES L. A solver run through the
+     *          default hook (e.g. a shell whose stiffness depends on L) therefore LOSES
+     *          \f$F_{\psi\mu}\f$ and every L-derivative of \a jac inside \a D3FMixed: \a b1..b3
+     *          and the \a t_a coefficients then see only \f$F_{\psi\psi}[\varphi,v^{(0)}]\f$.
+     *          Subclasses whose stiffness depends on L must override \a _assembleBranchJacobian.
+     */
+    typename gsALMBranching<T>::status::type
+    branchPointDiagnostics(const gsVector<T> & Ustar, const T & Lstar,
+                           const gsVector<T> & tangentU0, const T & tangentL0,
+                           typename gsALMBranching<T>::diagnostics & result,
+                           const gsOptionList & branchingOptions = gsOptionList());
 
     /// Reduce the length by multiplication with a factor \a fac
     virtual T reduceLength(T fac = 0.5);

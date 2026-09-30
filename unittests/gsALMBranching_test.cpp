@@ -20,6 +20,7 @@
 #include <vector>
 
 #include <gsStructuralAnalysis/src/gsALMSolvers/gsALMBranching.h>
+#include <gsStructuralAnalysis/src/gsALMSolvers/gsALMLoadControl.h>
 
 #include "gsALMTestProblems.h"
 
@@ -116,6 +117,27 @@ gsVector<real_t> expRidgeFmumuFD(real_t eta, real_t eps)
 { return expRidgeAlpha*math::exp(eta)*expRidgeW()*(math::sinh(expRidgeAlpha*eps)/eps); }
 gsVector<real_t> expRidgeD3FD(real_t eta, real_t qa, real_t qb, real_t qd, real_t h)
 { return math::exp(eta)*qd*expRidgeW()*( (math::sinh(h*qa)*math::sinh(h*qb)) / (h*h) ); }
+
+/// Frame-invariant solution-direction mu-hat = -<B*alpha,A3(alpha)>/||B*alpha||^2 (Wouters (2019)
+/// Sec. 7.6.1, the reduced system beta*B*alpha+A3(alpha) = 0 at rho = 1), with alpha = Phi^T*dir
+/// the direction's coordinates in the RETURNED right kernel basis Phi and A3(alpha) built from
+/// coefficients::a3's own index convention, A3(alpha) = sum_i a3.col(i)*alpha1^i*alpha2^(3-i) (i
+/// = 0 the pure-alpha2 term, exactly mirroring gsALMBranching.hpp's _relationResiduals sampling
+/// loop). Both mu-hat and the returned perpendicular-vanishing witness
+/// |det[B*alpha,A3(alpha)]|/(||B*alpha||*||A3(alpha)||) are invariant under the arbitrary
+/// (possibly reflected) orthonormal rotation of Phi, since Phi, B and a3 all rotate together.
+real_t d4wDiagnoseBetaHat(const gsMatrix<real_t> & Phi, const gsMatrix<real_t> & B, const gsMatrix<real_t> & a3,
+                          const gsVector<real_t> & dir, real_t & perp)
+{
+    const gsVector<real_t> alpha = Phi.transpose()*dir;
+    gsVector<real_t> A3v = gsVector<real_t>::Zero(2);
+    for (index_t i = 0; i != 4; ++i)
+        A3v += a3.col(i) * (math::pow(alpha[0],i) * math::pow(alpha[1],3-i));
+    const gsVector<real_t> Balpha = B*alpha;
+    const real_t det = Balpha[0]*A3v[1] - Balpha[1]*A3v[0];
+    perp = math::abs(det) / (Balpha.norm()*A3v.norm());
+    return -(Balpha.dot(A3v)) / Balpha.squaredNorm();
+}
 
 /// Classical Gram-Schmidt of a small well-conditioned block, done independently of
 /// gsALMBranching's own (private) MGS2 orthonormaliser.
@@ -2097,6 +2119,1124 @@ TEST(pitchfork_arm_arrival_horizontal_tangent)
         if (res.v0Computed)
             CHECK((res.v0 - v0refF1).norm() <= 1e-12);
         CHECK(!res.v0FromTangentComputed);
+    }
+}
+
+// ===========================================================================
+// 29. D4+w diagnose(): closed-form solution-direction mu, D4 identity, k=2 relations hold, muStar~0
+// ===========================================================================
+TEST(d4w_diagnose_closed_form_and_scaling)
+{
+    const real_t b = 3.0, c = 0.5;
+    const std::vector<real_t> scales = {1.0, 2.0};
+    for (std::size_t si = 0; si != scales.size(); ++si)
+    {
+        const real_t s = scales[si];
+        AlmBranchProblem d4w = d4wBranchProblem(b,c,s);
+        Branching br(d4w.Jacobian, d4w.Forcing, "SimplicialLDLT");
+        gsVector<real_t> U(3); U << 0,0,0;
+        gsVector<real_t> tangentU0(3); tangentU0 << 0,0,1;
+        Branching::diagnostics diag;
+        const BStatus::type st = br.diagnose(U, 0.0, true, tangentU0, 1.0, diag);
+        gsInfo << "  [D4 diag s="<<s<<"] st="<<st<<" computed="<<diag.computed<<"\n";
+        CHECK_EQUAL((index_t)BStatus::Success, (index_t)st);
+        CHECK(diag.computed);
+        CHECK_EQUAL((index_t)BType::Double, (index_t)diag.point.type);
+        if (!diag.computed)
+            continue;
+
+        const Branching::coefficients & fine = diag.fine;
+        // The kernel basis is read below (directly, and compared with fine.PhiLeft):
+        // gate on it actually having 2 columns before any .col(0)/.col(1) read touches its storage.
+        CHECK_EQUAL(2, diag.point.right.basis.cols());
+        if (diag.point.right.basis.cols() != 2)
+            continue;
+
+        // THE FRAME TRAP: c = 0.5 gives sign(1+c) = +1, so the (7.20) rotation is the identity.
+        CHECK((fine.PhiLeft - diag.point.right.basis).cwiseAbs().maxCoeff() <= 1e-10);
+
+        const gsMatrix<real_t> & Phi = diag.point.right.basis;
+        const real_t rt2 = 1.0/math::sqrt(2.0);
+        gsVector<real_t> e1(3); e1<<1,0,0;
+        gsVector<real_t> e2(3); e2<<0,1,0;
+        gsVector<real_t> ep(3); ep<<rt2,rt2,0;
+        gsVector<real_t> em(3); em<<rt2,-rt2,0;
+
+        const real_t axisRef = d4wAxisMu(1.0,c);
+        const real_t diagRef = d4wDiagonalMu(rt2,b,c);
+        const gsVector<real_t> * dirs[4] = {&e1,&e2,&ep,&em};
+        const real_t refs[4] = {axisRef,axisRef,diagRef,diagRef};
+        // a3 is a degree-3 field: gate on cubicComputed AND its expected shape BEFORE indexing
+        // a3.col(i), as every degree-3 read must (a degree-3 overflow leaves the block empty).
+        // Both conditions are asserted explicitly, not just tested in the `if`, so a
+        // regression that flips either one fails a CHECK instead of silently skipping the block.
+        CHECK(fine.cubicComputed);
+        CHECK_EQUAL(4, fine.a3.cols());
+        if (fine.cubicComputed && fine.a3.cols() == 4)
+        {
+            for (index_t i = 0; i != 4; ++i)
+            {
+                real_t perp;
+                const real_t betaHat = d4wDiagnoseBetaHat(Phi, fine.B, fine.a3, *dirs[i], perp);
+                gsInfo << "  [D4 diag s="<<s<<" dir="<<i<<"] betaHat="<<betaHat<<" (expect "<<refs[i]
+                       <<") perp="<<perp<<"\n";
+                CHECK_CLOSE(refs[i], betaHat, 1e-6*math::abs(refs[i]));
+                CHECK(perp <= 1e-6);
+            }
+        }
+
+        gsInfo << "  [D4 diag s="<<s<<"] p3="<<fine.p3<<" d4Residual="<<fine.d4Residual
+               <<" d4ResidualScaled="<<fine.d4ResidualScaled<<" normB="<<fine.normB<<"\n";
+        CHECK_CLOSE((b-1.0)*s/4.0, fine.p3, 1e-5*(b-1.0)*s/4.0);
+        CHECK_CLOSE((1.0+c)*(b-1.0)*s*s, fine.d4Residual, 1e-5*(1.0+c)*(b-1.0)*s*s);
+        CHECK_CLOSE(4.0/3.0, fine.d4ResidualScaled, 1e-5*4.0/3.0);
+        CHECK_CLOSE((1.0+c)*s, fine.normB, 1e-10*(1.0+c)*s);
+
+        gsInfo << "  [D4 diag s="<<s<<"] maxRel2Scaled="<<fine.maxRel2Scaled<<" p2="<<fine.p2
+               <<" kappa0="<<fine.kappa0<<" kappa1="<<fine.kappa1<<" t0Abs="<<fine.t0Abs<<"\n";
+        CHECK(fine.maxRel2Scaled <= 1e-8);
+        CHECK(fine.p2 <= 1e-8);
+        CHECK(fine.a2.cwiseAbs().maxCoeff() <= 1e-8);
+        CHECK(diag.coarse.a2.cwiseAbs().maxCoeff() <= 1e-8);
+        CHECK(math::abs(fine.kappa0) <= 1e-8);
+        CHECK(math::abs(fine.kappa1) <= 1e-8);
+        if (fine.cubicComputed)
+            CHECK(fine.v2Multiplier.cwiseAbs().maxCoeff() <= 1e-10);
+        CHECK(fine.t0Abs <= 1e-10);
+
+        CHECK(fine.muStarDefined);
+        CHECK(fine.muStar <= 1e-12);
+    }
+}
+
+// ===========================================================================
+// 30. D3+w diagnose(): closed-form a2/kappa, D3 identity p2=1, relations do NOT hold; p3 is
+//     round-off (printed, not asserted -- see d3w_cubic_diagnose_mustar_closed_form for muStar)
+// ===========================================================================
+TEST(d3w_diagnose_closed_form)
+{
+    const real_t c = 0.5;
+    AlmBranchProblem d3w = d3wBranchProblem(c);
+    Branching br(d3w.Jacobian, d3w.Forcing, "SimplicialLDLT");
+    gsVector<real_t> U(3); U << 0,0,0;
+    gsVector<real_t> tangentU0(3); tangentU0 << 0,0,1;
+    Branching::diagnostics diag;
+    const BStatus::type st = br.diagnose(U, 0.0, true, tangentU0, 1.0, diag);
+    gsInfo << "  [D3 diag] st="<<st<<" computed="<<diag.computed<<"\n";
+    CHECK_EQUAL((index_t)BStatus::Success, (index_t)st);
+    CHECK(diag.computed);
+    CHECK_EQUAL((index_t)BType::Double, (index_t)diag.point.type);
+    // `computed` is a result field: every field/matrix read below is gated on it (and on the
+    // right-kernel basis actually having 2 columns), per the "computed"/"cubicComputed" trap.
+    if (!diag.computed)
+        return;
+    CHECK_EQUAL(2, diag.point.right.basis.cols());
+    if (diag.point.right.basis.cols() != 2)
+        return;
+
+    const Branching::coefficients & fine = diag.fine;
+    CHECK((fine.PhiLeft - diag.point.right.basis).cwiseAbs().maxCoeff() <= 1e-10);
+
+    const gsVector<real_t> phi1 = diag.point.right.basis.col(0);
+    const gsVector<real_t> phi2 = diag.point.right.basis.col(1);
+    const gsVector<real_t> y0 = 0.5*d3wFpsipsiClosed(phi2,phi2,c);
+    const gsVector<real_t> y1 = d3wFpsipsiClosed(phi1,phi2,c);
+    const gsVector<real_t> y2 = 0.5*d3wFpsipsiClosed(phi1,phi1,c);
+    gsMatrix<real_t> a2Ref(2,3);
+    a2Ref(0,0)=phi1.dot(y0); a2Ref(1,0)=phi2.dot(y0);
+    a2Ref(0,1)=phi1.dot(y1); a2Ref(1,1)=phi2.dot(y1);
+    a2Ref(0,2)=phi1.dot(y2); a2Ref(1,2)=phi2.dot(y2);
+    gsInfo << "  [D3 diag] a2=("<<fine.a2.row(0)<<" ; "<<fine.a2.row(1)<<") a2Ref=("<<a2Ref.row(0)
+           <<" ; "<<a2Ref.row(1)<<")\n";
+    CHECK((fine.a2 - a2Ref).cwiseAbs().maxCoeff() <= 1e-6);
+    CHECK((diag.coarse.a2 - fine.a2).cwiseAbs().maxCoeff() <= 1e-8);
+
+    gsInfo << "  [D3 diag] b1="<<fine.b1<<" b2="<<fine.b2<<" b3="<<fine.b3<<" normB="<<fine.normB<<"\n";
+    CHECK_CLOSE(1.0+c, fine.b1, 1e-10*(1.0+c));
+    CHECK_CLOSE(1.0+c, fine.b2, 1e-10*(1.0+c));
+    CHECK(math::abs(fine.b3) <= 1e-8);
+    CHECK_CLOSE(1.0+c, fine.normB, 1e-10*(1.0+c));
+
+    CHECK(fine.cubicComputed);
+    const real_t kappa0Ref = -a2Ref(1,0)/fine.b2;
+    const real_t kappa1Ref = -a2Ref(1,1)/fine.b2;
+    gsInfo << "  [D3 diag] kappa0="<<fine.kappa0<<" (expect "<<kappa0Ref<<") kappa1="<<fine.kappa1
+           <<" (expect "<<kappa1Ref<<")\n";
+    CHECK_CLOSE(kappa0Ref, fine.kappa0, 1e-6*math::max(math::abs(kappa0Ref),1.0));
+    CHECK_CLOSE(kappa1Ref, fine.kappa1, 1e-6*math::max(math::abs(kappa1Ref),1.0));
+
+    gsInfo << "  [D3 diag] p2="<<fine.p2<<" maxRel2Scaled="<<fine.maxRel2Scaled<<"\n";
+    CHECK_CLOSE(1.0, fine.p2, 1e-5);
+    CHECK(fine.maxRel2Scaled >= 1.0);
+
+    // p3 here is the max-over-angle amplitude of the CUBIC term of the D3 normal form's reduced
+    // system; the only cubic invariant under this fixture's z -> omega*z symmetry is z*|z|^2, which
+    // is RADIAL (det[B*e(theta),A3(e(theta))] === 0 in exact arithmetic). p3 (hence muStar) is
+    // therefore round-off, not a genuine cubic amplitude -- it carries no information here and is
+    // only printed, not asserted. The muStar closed form is pinned on fixture F2e in
+    // d3w_cubic_diagnose_mustar_closed_form, which adds a non-radial cubic term.
+    gsInfo << "  [D3 diag] p3="<<fine.p3<<" muStarDefined="<<fine.muStarDefined<<" muStar="<<fine.muStar<<"\n";
+}
+
+// ===========================================================================
+// 30b. D3+w cubic diagnose(): closed-form p2, p3, muStar and a3 on fixture F2e, where the cubic
+//      term e*x^3 is non-radial and gives det[Be(theta),A3(e(theta))] a genuine O(1) maximum.
+//
+// At U* = 0, L* = 0, tangent (0,0,1), Ldot = 1: every e-term and the g-scaling vanish from J and
+// its mu-derivative, so F_psi = diag(0,0,1) exactly as on fixture F2, point.type == Double,
+// v^(0) = e3, t_a = sigma*phi_a (sigma = 1+c), t0 = 0, B = sigma*I, normB = sigma.
+//
+// Degree 2: F_psipsi[a,b] = (2g(a0b0-a1b1)+c(a0b2+a2b0), -2g(a0b1+a1b0)+c(a1b2+a2b1),
+// -2(a0b0+a1b1)); in the aligned frame A2(e(theta)) = g*(cos2theta,-sin2theta), so
+// det[sigma*e(theta),A2(e(theta))] = -sigma*g*sin(3theta): p2 = g.
+//
+// Degree 3: the e3 components of y^(2) are g-independent (row 3 of F_psipsi), so
+// v^(2) = (e3,0,e3), exactly as on fixture F2; F_psipsi[q,e3] = c*(in-plane part of q) = c*phi for
+// any q, so y3FF is the same radial c*|u|^2*u as on fixture F2 (u = alpha1*phi1+alpha2*phi2).
+// D^3R[a,b,d] = 6*e*a0*b0*d0*e1 (the mu-directions and F_mu are at most bilinear, so they
+// contribute nothing), which gives, with x_j = (phi_j)_0,
+//     y3D3 = (e*x2^3, 3e*x2^2*x1, 3e*x2*x1^2, e*x1^3) * e1   (the alpha2^3..alpha1^3 coefficients),
+// so A3D3(u) = e*u0^3*e1, independent of kappa (kappa1 = 2g/sigma here, non-zero). Hence
+// A3(u) = c*|u|^2*u + e*u0^3*e1 and det[sigma*e(theta),A3(e(theta))] =
+// -sigma*e*cos^3(theta)*sin(theta), maximal at tan^2(theta) = 1/3 where
+// |cos^3(theta)sin(theta)| = (sqrt(3)/2)^3 * 1/2 = 3*sqrt(3)/16, so p3 = |e|*3*sqrt(3)/16 and
+//     muStar = p2^2/(p3*normB) = 16*g^2/(3*sqrt(3)*|e|*(1+c)).
+//
+// With (e,g,c) = (1,2,0.5): normB = 1.5, p2 = 2, p3 = 3*sqrt(3)/16 = 0.3247595264...,
+// muStar = 128/(9*sqrt(3)) = 8.2112038...
+//
+// The theta grid (N = 3600 angles, Delta_theta/2 = pi/7200) is the binding error source for p2, p3,
+// muStar -- not FD rounding, which is <= eps-relative here since the fixture is polynomial of
+// degree <= 2 in J: p2 = max|sin3theta| has relative error <= (9/2)*(pi/7200)^2 ~= 8.6e-7, p3 =
+// max|cos^3(theta)sin(theta)| (f'' = -3*sqrt(3)/2 at the maximum) has relative error ~= 7.6e-7, and
+// muStar combines to ~= 2.5e-6 -- hence the 1e-5 relative tolerances below.
+// ===========================================================================
+TEST(d3w_cubic_diagnose_mustar_closed_form)
+{
+    const real_t e = 1.0, g = 2.0, c = 0.5;
+    AlmBranchProblem f2e = d3wCubicBranchProblem(e, g, c);
+    Branching br(f2e.Jacobian, f2e.Forcing, "SimplicialLDLT");
+    gsVector<real_t> U(3); U << 0,0,0;
+    gsVector<real_t> tangentU0(3); tangentU0 << 0,0,1;
+    Branching::diagnostics diag;
+    const BStatus::type st = br.diagnose(U, 0.0, true, tangentU0, 1.0, diag);
+    gsInfo << "  [D3 cubic diag] st="<<st<<" computed="<<diag.computed<<"\n";
+    CHECK_EQUAL((index_t)BStatus::Success, (index_t)st);
+    CHECK(diag.computed);
+    CHECK_EQUAL((index_t)BType::Double, (index_t)diag.point.type);
+    if (!diag.computed)
+        return;
+    CHECK_EQUAL(2, diag.point.right.basis.cols());
+    if (diag.point.right.basis.cols() != 2)
+        return;
+
+    const Branching::coefficients & fine = diag.fine;
+    const Branching::coefficients & coarse = diag.coarse;
+    CHECK(fine.cubicComputed);
+    CHECK(coarse.cubicComputed);
+    CHECK_EQUAL(4, fine.a3.cols());
+    CHECK_EQUAL(4, fine.a3FF.cols());
+    CHECK_EQUAL(4, fine.a3D3.cols());
+    CHECK_EQUAL(4, coarse.a3.cols());
+    if (!fine.cubicComputed || !coarse.cubicComputed || fine.a3.cols() != 4
+        || fine.a3FF.cols() != 4 || fine.a3D3.cols() != 4 || coarse.a3.cols() != 4)
+        return;
+
+    CHECK_EQUAL(2, fine.PhiLeft.cols());
+    if (fine.PhiLeft.cols() != 2)
+        return;
+    CHECK((fine.PhiLeft - diag.point.right.basis).cwiseAbs().maxCoeff() <= 1e-10);
+
+    const real_t sigma = 1.0 + c;
+    gsInfo << "  [D3 cubic diag] b1="<<fine.b1<<" b2="<<fine.b2<<" b3="<<fine.b3<<" normB="<<fine.normB
+           <<" (expect "<<sigma<<")\n";
+    CHECK_CLOSE(sigma, fine.b1, 1e-10*sigma);
+    CHECK_CLOSE(sigma, fine.b2, 1e-10*sigma);
+    CHECK(math::abs(fine.b3) <= 1e-8);
+    CHECK_CLOSE(sigma, fine.normB, 1e-10*sigma);
+
+    gsInfo << "  [D3 cubic diag] p2="<<fine.p2<<" (expect "<<g<<")\n";
+    CHECK_CLOSE(g, fine.p2, 1e-5*g);
+
+    const real_t p3Ref = math::abs(e)*3.0*math::sqrt(3.0)/16.0;
+    gsInfo << "  [D3 cubic diag] p3="<<fine.p3<<" (expect "<<p3Ref<<")\n";
+    CHECK_CLOSE(p3Ref, fine.p3, 1e-5*p3Ref);
+
+    CHECK(fine.muStarDefined);
+    CHECK(math::isfinite(fine.muStar));
+    const real_t muStarRef = 16.0*g*g/(3.0*math::sqrt(3.0)*math::abs(e)*sigma);
+    gsInfo << "  [D3 cubic diag] muStarDefined="<<fine.muStarDefined<<" muStar="<<fine.muStar
+           <<" (expect "<<muStarRef<<")\n";
+    CHECK_CLOSE(muStarRef, fine.muStar, 1e-5*muStarRef);
+
+    // a3 reference, built from the RETURNED frame (never e1/e2 directly): the kernel basis
+    // diagnose() returns need not be aligned with e1/e2.
+    const gsVector<real_t> phi1 = diag.point.right.basis.col(0);
+    const gsVector<real_t> phi2 = diag.point.right.basis.col(1);
+    const real_t x1 = phi1[0], x2 = phi2[0];
+    gsMatrix<real_t> y3FFref(3,4), y3D3ref(3,4);
+    y3FFref.col(0) = c*phi2; y3FFref.col(1) = c*phi1; y3FFref.col(2) = c*phi2; y3FFref.col(3) = c*phi1;
+    gsVector<real_t> e1v(3); e1v << 1,0,0;
+    y3D3ref.col(0) = e*x2*x2*x2     * e1v;
+    y3D3ref.col(1) = 3.0*e*x2*x2*x1 * e1v;
+    y3D3ref.col(2) = 3.0*e*x2*x1*x1 * e1v;
+    y3D3ref.col(3) = e*x1*x1*x1     * e1v;
+
+    gsMatrix<real_t> a3FFref(2,4), a3D3ref(2,4);
+    for (index_t i = 0; i != 4; ++i)
+    {
+        a3FFref(0,i) = phi1.dot(y3FFref.col(i)); a3FFref(1,i) = phi2.dot(y3FFref.col(i));
+        a3D3ref(0,i) = phi1.dot(y3D3ref.col(i)); a3D3ref(1,i) = phi2.dot(y3D3ref.col(i));
+    }
+    const gsMatrix<real_t> a3ref = a3FFref + a3D3ref;
+
+    gsInfo << "  [D3 cubic diag] a3FF=("<<fine.a3FF.row(0)<<" ; "<<fine.a3FF.row(1)<<") ref=("
+           <<a3FFref.row(0)<<" ; "<<a3FFref.row(1)<<")\n";
+    CHECK((fine.a3FF - a3FFref).cwiseAbs().maxCoeff() <= 1e-6);
+    gsInfo << "  [D3 cubic diag] a3D3=("<<fine.a3D3.row(0)<<" ; "<<fine.a3D3.row(1)<<") ref=("
+           <<a3D3ref.row(0)<<" ; "<<a3D3ref.row(1)<<")\n";
+    CHECK((fine.a3D3 - a3D3ref).cwiseAbs().maxCoeff() <= 1e-6);
+    gsInfo << "  [D3 cubic diag] a3=("<<fine.a3.row(0)<<" ; "<<fine.a3.row(1)<<") ref=("
+           <<a3ref.row(0)<<" ; "<<a3ref.row(1)<<")\n";
+    CHECK((fine.a3 - a3ref).cwiseAbs().maxCoeff() <= 1e-6);
+
+    gsInfo << "  [D3 cubic diag] coarse-fine a3 max|diff|="<<(coarse.a3 - fine.a3).cwiseAbs().maxCoeff()
+           <<" muStar coarse="<<coarse.muStar<<" fine="<<fine.muStar<<"\n";
+    CHECK((coarse.a3 - fine.a3).cwiseAbs().maxCoeff() <= 1e-8);
+    CHECK(math::abs(coarse.muStar - fine.muStar) <= 1e-8*fine.muStar);
+}
+
+// ===========================================================================
+// 31. muStar invariances on fixture F2e, where p2 = g and p3 = |e|*3*sqrt(3)/16 are genuine and
+//     O(1) (unlike fixture F2, where p3 is round-off -- see d3w_diagnose_closed_form):
+//     (i) F -> 2F drops ||B|| from muStar: normB, p2 and p3 all x2, muStar unchanged;
+//     (ii) a U-unit rescaling Rtilde(Utilde,mu) = R(2*Utilde,mu) gives vtilde^(0) = v^(0)/2,
+//     ttilde = 2t, Btilde = 2B, atilde^(2) = 4a^(2), kappatilde = 2kappa, qtilde = q,
+//     vtilde^(2) = 2v^(2), ytilde^(3) = 8y^(3), so normB x2, p2 x4, p3 x8, muStar unchanged.
+//     Both runs also CHECK the premise the ratios rely on: all three diagnose() calls must return
+//     the same kernel basis, or the theta-grid sampling error would not cancel in the ratios.
+// ===========================================================================
+TEST(mustar_invariance_F_scale_and_phi_rescale)
+{
+    AlmBranchProblem base = d3wCubicBranchProblem(1.0, 2.0, 0.5);
+    Branching br1(base.Jacobian, base.Forcing, "SimplicialLDLT");
+    gsVector<real_t> U0(3); U0 << 0,0,0;
+    gsVector<real_t> tangentU0(3); tangentU0 << 0,0,1;
+    Branching::diagnostics diag1;
+    CHECK_EQUAL((index_t)BStatus::Success, (index_t)br1.diagnose(U0,0.0,true,tangentU0,1.0,diag1));
+    CHECK(diag1.computed);
+    CHECK(diag1.fine.cubicComputed);
+    CHECK(diag1.fine.muStarDefined);
+    CHECK_EQUAL(2, diag1.point.right.basis.cols());
+
+    Branching::diagnostics diag2;
+    // (i) F -> 2F: jac returns 2K, forcing returns 2f.
+    {
+        AlmBranchProblem scaled;
+        scaled.n = base.n;
+        scaled.Jacobian = [base](const gsVector<real_t> & U, const real_t L, gsSparseMatrix<real_t> & K) -> bool
+        { gsSparseMatrix<real_t> K0; if (!base.Jacobian(U,L,K0)) return false; K = 2.0*K0; return true; };
+        scaled.Forcing = [base](const gsVector<real_t> & U, const real_t L, gsVector<real_t> & f) -> bool
+        { gsVector<real_t> f0; if (!base.Forcing(U,L,f0)) return false; f = 2.0*f0; return true; };
+        scaled.Residual = [base](const gsVector<real_t> & U, real_t L) { return gsVector<real_t>(2.0*base.Residual(U,L)); };
+
+        Branching br2(scaled.Jacobian, scaled.Forcing, "SimplicialLDLT");
+        CHECK_EQUAL((index_t)BStatus::Success, (index_t)br2.diagnose(U0,0.0,true,tangentU0,1.0,diag2));
+        CHECK(diag2.computed);
+        CHECK(diag2.fine.cubicComputed);
+        CHECK(diag2.fine.muStarDefined);
+        CHECK_EQUAL(2, diag2.point.right.basis.cols());
+    }
+
+    Branching::diagnostics diag3;
+    // (ii) phi-rescaling via a U-unit change: Rtilde(Utilde,mu) = R(2*Utilde,mu).
+    {
+        AlmBranchProblem scaled;
+        scaled.n = base.n;
+        scaled.Jacobian = [base](const gsVector<real_t> & U, const real_t L, gsSparseMatrix<real_t> & K) -> bool
+        { gsSparseMatrix<real_t> K0; if (!base.Jacobian(2.0*U,L,K0)) return false; K = 2.0*K0; return true; };
+        scaled.Forcing = [base](const gsVector<real_t> & U, const real_t L, gsVector<real_t> & f) -> bool
+        { return base.Forcing(2.0*U,L,f); };
+        scaled.Residual = [base](const gsVector<real_t> & U, real_t L) { return base.Residual(2.0*U,L); };
+
+        Branching br3(scaled.Jacobian, scaled.Forcing, "SimplicialLDLT");
+        CHECK_EQUAL((index_t)BStatus::Success, (index_t)br3.diagnose(U0,0.0,true,tangentU0,1.0,diag3));
+        CHECK(diag3.computed);
+        CHECK(diag3.fine.cubicComputed);
+        CHECK(diag3.fine.muStarDefined);
+        CHECK_EQUAL(2, diag3.point.right.basis.cols());
+    }
+
+    if (diag1.computed && diag2.computed && diag3.computed
+        && diag1.fine.cubicComputed && diag2.fine.cubicComputed && diag3.fine.cubicComputed
+        && diag1.point.right.basis.cols() == 2 && diag2.point.right.basis.cols() == 2
+        && diag3.point.right.basis.cols() == 2)
+    {
+        const real_t basisDiff2 = (diag2.point.right.basis - diag1.point.right.basis).cwiseAbs().maxCoeff();
+        const real_t basisDiff3 = (diag3.point.right.basis - diag1.point.right.basis).cwiseAbs().maxCoeff();
+        gsInfo << "  [muStar basis premise] |basis2-basis1|="<<basisDiff2<<" |basis3-basis1|="<<basisDiff3<<"\n";
+        CHECK(basisDiff2 <= 1e-12);
+        CHECK(basisDiff3 <= 1e-12);
+
+        const real_t rNormB = diag2.fine.normB / diag1.fine.normB;
+        const real_t rP2    = diag2.fine.p2    / diag1.fine.p2;
+        const real_t rP3    = diag2.fine.p3    / diag1.fine.p3;
+        const real_t muRelDiff = math::abs(diag2.fine.muStar - diag1.fine.muStar)
+                                / math::max(math::abs(diag1.fine.muStar), std::numeric_limits<real_t>::min());
+        gsInfo << "  [muStar F->2F] normB ratio="<<rNormB<<" p2 ratio="<<rP2<<" p3 ratio="<<rP3
+               <<" p3_1="<<diag1.fine.p3<<" p3_2="<<diag2.fine.p3
+               <<" muStar1="<<diag1.fine.muStar<<" muStar2="<<diag2.fine.muStar
+               <<" relDiff="<<muRelDiff<<" bitwise="<<(diag1.fine.muStar==diag2.fine.muStar)<<"\n";
+        CHECK_CLOSE(2.0, rNormB, 1e-10*2.0);
+        CHECK_CLOSE(2.0, rP2, 1e-10*2.0);
+        CHECK_CLOSE(2.0, rP3, 1e-10*2.0);
+        CHECK(muRelDiff <= 1e-10);
+
+        const real_t rNormB3 = diag3.fine.normB / diag1.fine.normB;
+        const real_t rP2_3   = diag3.fine.p2    / diag1.fine.p2;
+        const real_t rP3_3   = diag3.fine.p3    / diag1.fine.p3;
+        gsInfo << "  [muStar phi-rescale] normB ratio="<<rNormB3<<" p2 ratio="<<rP2_3<<" p3 ratio="<<rP3_3
+               <<" p3_1="<<diag1.fine.p3<<" p3_3="<<diag3.fine.p3
+               <<" muStar1="<<diag1.fine.muStar<<" muStar3="<<diag3.fine.muStar<<"\n";
+        CHECK_CLOSE(2.0, rNormB3, 1e-6*2.0);
+        CHECK_CLOSE(4.0, rP2_3, 1e-6*4.0);
+        CHECK_CLOSE(8.0, rP3_3, 1e-6*8.0);
+        CHECK_CLOSE(diag1.fine.muStar, diag3.fine.muStar, 1e-6*math::max(math::abs(diag1.fine.muStar),1.0));
+    }
+}
+
+// ===========================================================================
+// 32. D3FMixed: exact sinh closed form with the lambda branch of nu governing t, cL = 0, and
+//     bitwise identity with D3F at aL = bL = cL = 0
+// ===========================================================================
+TEST(D3FMixed_closed_form)
+{
+    AlmBranchProblem er = expRidgeBranchProblem();
+    Branching br(er.Jacobian, er.Forcing, "SimplicialLDLT");
+    gsOptionList opt = Branching::defaultOptions();
+    opt.setReal("FDStep3", 1e-2);
+    br.setOptions(opt);
+
+    const gsVector<real_t> U = (gsVector<real_t>(3) << 3.0,-2.0,1.0).finished();
+    const real_t L = 0.05;
+    const gsVector<real_t> a  = (gsVector<real_t>(3) << 1.0,2.0,-1.0).finished();
+    const real_t aL = 2.0;
+    const gsVector<real_t> bv = (gsVector<real_t>(3) << 0.5,-1.0,2.0).finished();
+    const real_t bL = -0.5;
+    const gsVector<real_t> cv = (gsVector<real_t>(3) << -1.0,0.5,1.0).finished();
+    const real_t cL = 1.5;
+    const real_t floor = 1.0; // default FDScaleFloor
+    const real_t sU = math::max(U.norm(), floor);
+    const real_t sL = math::max(math::abs(L), floor);
+
+    const real_t nuA = math::max(a.norm(), math::abs(aL)*sU/sL);
+    const real_t nuB = math::max(bv.norm(), math::abs(bL)*sU/sL);
+    const real_t t = (1e-2*sU) / math::max(nuA,nuB);
+    gsInfo << "  [D3FMixed] sU="<<sU<<" sL="<<sL<<" nuA="<<nuA<<" nuB="<<nuB<<" t="<<t<<"\n";
+
+    const real_t eta = expRidgeEta(U,L,true);
+    const real_t pc  = expRidgeP().dot(cv);
+    const real_t zetaA = expRidgeP().dot(a)  + expRidgeAlpha*aL;
+    const real_t zetaB = expRidgeP().dot(bv) + expRidgeAlpha*bL;
+
+    gsVector<real_t> res;
+    CHECK_EQUAL((index_t)BStatus::Success, (index_t)br.D3FMixed(U,L,a,aL,bv,bL,cv,cL,res));
+    const gsVector<real_t> closed = math::exp(eta)*expRidgeW()*(pc + expRidgeAlpha*cL)
+                                   * (math::sinh(t*zetaA)*math::sinh(t*zetaB)/(t*t));
+    gsInfo << "  [D3FMixed] res=("<<res.transpose()<<") closed=("<<closed.transpose()<<")\n";
+    CHECK((res-closed).norm()/closed.norm() <= 1e-9);
+
+    // c_L = 0: removes the forcing half
+    gsVector<real_t> res0;
+    CHECK_EQUAL((index_t)BStatus::Success, (index_t)br.D3FMixed(U,L,a,aL,bv,bL,cv,0.0,res0));
+    const gsVector<real_t> closed0 = math::exp(eta)*expRidgeW()*pc
+                                    * (math::sinh(t*zetaA)*math::sinh(t*zetaB)/(t*t));
+    gsInfo << "  [D3FMixed cL=0] res=("<<res0.transpose()<<") closed=("<<closed0.transpose()<<")\n";
+    CHECK((res0-closed0).norm()/closed0.norm() <= 1e-9);
+
+    // Bitwise identity with D3F at aL = bL = cL = 0
+    std::vector<gsVector<real_t> > pts;
+    pts.push_back((gsVector<real_t>(3) << 0.3,-0.2,0.1).finished());
+    pts.push_back((gsVector<real_t>(3) << 3.0,-2.0,1.0).finished());
+    for (std::size_t i = 0; i != pts.size(); ++i)
+    {
+        const gsVector<real_t> & Up = pts[i];
+        const real_t Lp = 0.05;
+        gsVector<real_t> dMixed, d3f;
+        CHECK_EQUAL((index_t)BStatus::Success, (index_t)br.D3FMixed(Up,Lp,a,0.0,bv,0.0,cv,0.0,dMixed));
+        CHECK_EQUAL((index_t)BStatus::Success, (index_t)br.D3F(Up,Lp,a,bv,cv,d3f));
+        const real_t maxDiff = (dMixed-d3f).cwiseAbs().maxCoeff();
+        gsInfo << "  [D3FMixed vs D3F, pt="<<i<<"] max|diff|="<<maxDiff<<"\n";
+        CHECK(maxDiff == 0.0);
+    }
+}
+
+// ===========================================================================
+// 33. State-scaled FD steps: FDStep/FDStep3 scale with s_U, s_L (s_U != 1, s_L != 1 at both floors)
+// ===========================================================================
+TEST(state_scaled_fd_steps)
+{
+    AlmBranchProblem er = expRidgeBranchProblem();
+    const gsVector<real_t> U = (gsVector<real_t>(3) << 3.0,-2.0,1.0).finished();
+    const real_t L = 2.5;
+    const gsVector<real_t> a  = (gsVector<real_t>(3) << 1.0,2.0,-1.0).finished();
+    const gsVector<real_t> bv = (gsVector<real_t>(3) << 0.5,-1.0,2.0).finished();
+    const gsVector<real_t> d  = (gsVector<real_t>(3) << -1.0,0.5,1.0).finished();
+
+    const std::vector<real_t> floors = {1.0, 10.0}; // default, then FDScaleFloor governing
+    for (std::size_t fi = 0; fi != floors.size(); ++fi)
+    {
+        const real_t floor = floors[fi];
+        Branching br(er.Jacobian, er.Forcing, "SimplicialLDLT");
+        gsOptionList opt = Branching::defaultOptions();
+        opt.setReal("FDStep", 1e-2);
+        opt.setReal("FDStep3", 2e-2);
+        opt.setReal("FDScaleFloor", floor);
+        br.setOptions(opt);
+
+        const real_t sU = math::max(U.norm(), floor);
+        const real_t sL = math::max(math::abs(L), floor);
+        gsInfo << "  [state-scale floor="<<floor<<"] sU="<<sU<<" sL="<<sL<<"\n";
+
+        const real_t eta = expRidgeEta(U,L,true);
+        const real_t qa = expRidgeP().dot(a), qb = expRidgeP().dot(bv), qd = expRidgeP().dot(d);
+
+        gsVector<real_t> fpp, fpm, fmm, dd;
+        CHECK_EQUAL((index_t)BStatus::Success,(index_t)br.Fpsipsi(U,L,a,bv,fpp));
+        CHECK_EQUAL((index_t)BStatus::Success,(index_t)br.FpsiMu(U,L,a,fpm));
+        CHECK_EQUAL((index_t)BStatus::Success,(index_t)br.Fmumu(U,L,fmm));
+        CHECK_EQUAL((index_t)BStatus::Success,(index_t)br.D3F(U,L,a,bv,d,dd));
+
+        const real_t hPsi = 1e-2*sU/a.norm();
+        const gsVector<real_t> fppClosed = expRidgeFpsipsiFD(eta,qa,qb,hPsi);
+        const real_t epsMu = 1e-2*sL;
+        const gsVector<real_t> fpmClosed = expRidgeFpsiMuFD(eta,qa,epsMu);
+        const gsVector<real_t> fmmClosed = expRidgeFmumuFD(eta,epsMu);
+        const real_t h3 = 2e-2*sU/math::max(a.norm(),bv.norm());
+        const gsVector<real_t> d3Closed = expRidgeD3FD(eta,qa,qb,qd,h3);
+
+        gsInfo << "  [state-scale floor="<<floor<<"] Fpsipsi rel="<<(fpp-fppClosed).norm()/fppClosed.norm()
+               <<" FpsiMu rel="<<(fpm-fpmClosed).norm()/fpmClosed.norm()
+               <<" Fmumu rel="<<(fmm-fmmClosed).norm()/fmmClosed.norm()
+               <<" D3F rel="<<(dd-d3Closed).norm()/d3Closed.norm()<<"\n";
+        CHECK((fpp-fppClosed).norm()/fppClosed.norm() <= 1e-10);
+        CHECK((fpm-fpmClosed).norm()/fpmClosed.norm() <= 1e-10);
+        CHECK((fmm-fmmClosed).norm()/fmmClosed.norm() <= 1e-10);
+        CHECK((dd-d3Closed).norm()/d3Closed.norm() <= 1e-9);
+    }
+}
+
+// ===========================================================================
+// 34. FDScaleFloor guards: non-finite/non-positive floor, and an overflowing ||U||
+// ===========================================================================
+TEST(fdscale_floor_guards)
+{
+    AlmBranchProblem er = expRidgeBranchProblem();
+    BranchCallProbe probe(er);
+    Branching br(probe.jacobian(), probe.forcing(), "SimplicialLDLT");
+
+    const gsVector<real_t> U = (gsVector<real_t>(3) << 0.3,-0.2,0.1).finished();
+    const real_t L = 0.05;
+    const gsVector<real_t> a  = (gsVector<real_t>(3) << 1.0,2.0,-1.0).finished();
+    const gsVector<real_t> bv = (gsVector<real_t>(3) << 0.5,-1.0,2.0).finished();
+    const gsVector<real_t> d  = (gsVector<real_t>(3) << -1.0,0.5,1.0).finished();
+    const real_t nan = std::numeric_limits<real_t>::quiet_NaN();
+    const real_t inf = std::numeric_limits<real_t>::infinity();
+
+    const std::vector<real_t> badFloors = {0.0, -1.0, nan, inf};
+    for (std::size_t i = 0; i != badFloors.size(); ++i)
+    {
+        gsOptionList opt = Branching::defaultOptions();
+        opt.setReal("FDScaleFloor", badFloors[i]);
+        br.setOptions(opt);
+
+        gsVector<real_t> r;
+        // Each call's counts are read immediately after it, since probe.reset() discards them:
+        // every one of the five FD-kit methods is checked for both its status and its own call
+        // count individually.
+        probe.reset();
+        const BStatus::type stMM = br.Fmumu(U,L,r);
+        CHECK_EQUAL((index_t)BStatus::InvalidInput,(index_t)stMM);
+        CHECK_EQUAL(0,probe.jacCalls()); CHECK_EQUAL(0,probe.forcingCalls());
+
+        probe.reset();
+        const BStatus::type stPM = br.FpsiMu(U,L,a,r);
+        CHECK_EQUAL((index_t)BStatus::InvalidInput,(index_t)stPM);
+        CHECK_EQUAL(0,probe.jacCalls()); CHECK_EQUAL(0,probe.forcingCalls());
+
+        probe.reset();
+        const BStatus::type stPP = br.Fpsipsi(U,L,a,bv,r);
+        CHECK_EQUAL((index_t)BStatus::InvalidInput,(index_t)stPP);
+        CHECK_EQUAL(0,probe.jacCalls()); CHECK_EQUAL(0,probe.forcingCalls());
+
+        probe.reset();
+        const BStatus::type stD3 = br.D3F(U,L,a,bv,d,r);
+        CHECK_EQUAL((index_t)BStatus::InvalidInput,(index_t)stD3);
+        CHECK_EQUAL(0,probe.jacCalls()); CHECK_EQUAL(0,probe.forcingCalls());
+
+        probe.reset();
+        const BStatus::type stDM = br.D3FMixed(U,L,a,0.5,bv,-0.5,d,1.0,r);
+        CHECK_EQUAL((index_t)BStatus::InvalidInput,(index_t)stDM);
+        CHECK_EQUAL(0,probe.jacCalls()); CHECK_EQUAL(0,probe.forcingCalls());
+
+        gsInfo << "  [floor guard "<<badFloors[i]<<"] Fmumu="<<stMM<<" FpsiMu="<<stPM<<" Fpsipsi="<<stPP
+               <<" D3F="<<stD3<<" D3FMixed="<<stDM<<"\n";
+    }
+    br.setOptions(Branching::defaultOptions());
+
+    // default floor at an overflowing ||U||: all five methods, each with its own status AND call
+    // count checked (the same discipline as the badFloors loop above).
+    {
+        gsVector<real_t> Ubig(3); Ubig << 1e200,1e200,1e200;
+        gsVector<real_t> r;
+
+        probe.reset();
+        const BStatus::type stMM = br.Fmumu(Ubig,L,r);
+        CHECK_EQUAL((index_t)BStatus::InvalidInput,(index_t)stMM);
+        CHECK_EQUAL(0,probe.jacCalls()); CHECK_EQUAL(0,probe.forcingCalls());
+
+        probe.reset();
+        const BStatus::type stPM = br.FpsiMu(Ubig,L,a,r);
+        CHECK_EQUAL((index_t)BStatus::InvalidInput,(index_t)stPM);
+        CHECK_EQUAL(0,probe.jacCalls()); CHECK_EQUAL(0,probe.forcingCalls());
+
+        probe.reset();
+        const BStatus::type stPP = br.Fpsipsi(Ubig,L,a,bv,r);
+        CHECK_EQUAL((index_t)BStatus::InvalidInput,(index_t)stPP);
+        CHECK_EQUAL(0,probe.jacCalls()); CHECK_EQUAL(0,probe.forcingCalls());
+
+        probe.reset();
+        const BStatus::type stD3 = br.D3F(Ubig,L,a,bv,d,r);
+        CHECK_EQUAL((index_t)BStatus::InvalidInput,(index_t)stD3);
+        CHECK_EQUAL(0,probe.jacCalls()); CHECK_EQUAL(0,probe.forcingCalls());
+
+        probe.reset();
+        const BStatus::type stDM = br.D3FMixed(Ubig,L,a,0.5,bv,-0.5,d,1.0,r);
+        CHECK_EQUAL((index_t)BStatus::InvalidInput,(index_t)stDM);
+        CHECK_EQUAL(0,probe.jacCalls()); CHECK_EQUAL(0,probe.forcingCalls());
+
+        gsInfo << "  [||U|| overflow] Fmumu="<<stMM<<" FpsiMu="<<stPM<<" Fpsipsi="<<stPP
+               <<" D3F="<<stD3<<" D3FMixed="<<stDM<<"\n";
+    }
+
+    // diagnose on d4w at the branch point with FDScaleFloor = 0: analyse succeeds, the first FD
+    // call inside _computeCoefficients fails.
+    {
+        AlmBranchProblem d4w = d4wBranchProblem();
+        Branching brD(d4w.Jacobian, d4w.Forcing, "SimplicialLDLT");
+        gsOptionList opt = Branching::defaultOptions();
+        opt.setReal("FDScaleFloor", 0.0);
+        brD.setOptions(opt);
+        gsVector<real_t> U0(3); U0 << 0,0,0;
+        gsVector<real_t> tangentU0(3); tangentU0 << 0,0,1;
+        Branching::diagnostics diag;
+        const BStatus::type st = brD.diagnose(U0, 0.0, true, tangentU0, 1.0, diag);
+        gsInfo << "  [diagnose FDScaleFloor=0] st="<<st<<" outcome="<<diag.outcome
+               <<" computed="<<diag.computed<<" point.outcome="<<diag.point.outcome<<"\n";
+        CHECK_EQUAL((index_t)BStatus::InvalidInput,(index_t)st);
+        CHECK_EQUAL((index_t)BStatus::InvalidInput,(index_t)diag.outcome);
+        CHECK(!diag.computed);
+        CHECK_EQUAL((index_t)BStatus::Success,(index_t)diag.point.outcome);
+    }
+}
+
+// ===========================================================================
+// 35. Kernel stop clause 2: a near-degenerate trailing +-lambda pair, plus first-sweep values
+// ===========================================================================
+TEST(kernel_stop_clause2_and_first_sweep)
+{
+    AlmBranchProblem d4w = d4wBranchProblem();
+
+    {
+        Branching br(d4w.Jacobian, d4w.Forcing, "SimplicialLDLT");
+        gsMatrix<real_t> K0 = gsMatrix<real_t>::Zero(5,5);
+        K0(0,0)=0; K0(1,1)=0; K0(2,2)=0.5; K0(3,3)=-0.5; K0(4,4)=5.0;
+        gsSparseMatrix<real_t> K; toSparseDense(K0,K);
+        Branching::kernelResult kr;
+        const BStatus::type st = br.computeKernel(K,false,kr);
+        gsInfo << "  [clause2] st="<<st<<" dim="<<kr.dim<<" sv2="<<kr.singularValues[2]
+               <<" converged="<<kr.converged<<" iterations="<<kr.iterations
+               <<" certifiedChange="<<kr.certifiedChange<<" trailingSigmaChange="<<kr.trailingSigmaChange
+               <<" subspaceChange="<<kr.subspaceChange<<"\n";
+        CHECK_EQUAL((index_t)BStatus::Success,(index_t)st);
+        CHECK_EQUAL(2, kr.dim);
+        CHECK_CLOSE(0.5, kr.singularValues[2], 1e-6);
+        CHECK(kr.converged);
+        CHECK(kr.iterations <= 20);
+        CHECK(kr.certifiedChange <= 1e-8);
+        CHECK(kr.trailingSigmaChange <= 1e-8);
+        CHECK(kr.subspaceChange > 1e-7);
+    }
+
+    // First-sweep values, KernelMaxIt = 1
+    {
+        gsOptionList opt = Branching::defaultOptions();
+        opt.setInt("KernelMaxIt", 1);
+        Branching br1(d4w.Jacobian, d4w.Forcing, "SimplicialLDLT");
+        br1.setOptions(opt);
+
+        gsMatrix<real_t> Kf4c = gsMatrix<real_t>::Zero(5,5);
+        Kf4c(0,0)=0; Kf4c(1,1)=0; Kf4c(2,2)=1; Kf4c(3,3)=3; Kf4c(4,4)=5;
+        gsSparseMatrix<real_t> Ksp4c; toSparseDense(Kf4c,Ksp4c);
+        Branching::kernelResult kr4c;
+        br1.computeKernel(Ksp4c,false,kr4c);
+        gsInfo << "  [clause2 1st sweep F4c] certifiedChange="<<kr4c.certifiedChange
+               <<" trailingSigmaChange="<<kr4c.trailingSigmaChange<<"\n";
+        CHECK_EQUAL(std::numeric_limits<real_t>::max(), kr4c.certifiedChange);
+        CHECK_EQUAL(std::numeric_limits<real_t>::max(), kr4c.trailingSigmaChange);
+
+        gsMatrix<real_t> Kreg = gsMatrix<real_t>::Zero(3,3);
+        Kreg(0,0)=1; Kreg(1,1)=2; Kreg(2,2)=3;
+        gsSparseMatrix<real_t> Ksp3; toSparseDense(Kreg,Ksp3);
+        Branching::kernelResult krReg;
+        br1.computeKernel(Ksp3,false,krReg);
+        gsInfo << "  [clause2 1st sweep d=0] dim="<<krReg.dim<<" certifiedChange="<<krReg.certifiedChange
+               <<" trailingSigmaChange="<<krReg.trailingSigmaChange<<"\n";
+        CHECK_EQUAL(0, krReg.dim);
+        CHECK_EQUAL(0.0, krReg.certifiedChange);
+        CHECK_EQUAL(std::numeric_limits<real_t>::max(), krReg.trailingSigmaChange);
+    }
+}
+
+// ===========================================================================
+// 36. rangeRule::NotApplicable (d = 0), the final guard failing BEFORE the d = 0 override must not
+//     leave NotApplicable behind, and the muStar edges on a non-Double point
+// ===========================================================================
+TEST(not_applicable_rule_and_final_guard_ordering)
+{
+    AlmBranchProblem d4w = d4wBranchProblem();
+    gsVector<real_t> Ureg(3); Ureg << 0,0,0.1;
+
+    // runD's regular point: d = 0, K non-singular.
+    {
+        Branching br(d4w.Jacobian, d4w.Forcing, "SimplicialLDLT");
+        Branching::analysis res;
+        const BStatus::type st = br.analyse(Ureg,0.1,true,res);
+        gsInfo << "  [NotApplicable 4-arg] st="<<st<<" rule="<<res.rule<<"\n";
+        CHECK_EQUAL((index_t)BStatus::Success,(index_t)st);
+        CHECK_EQUAL((index_t)BRule::NotApplicable,(index_t)res.rule);
+        CHECK(res.FmuInRange);
+        CHECK(!res.rangeVerified);
+    }
+    {
+        Branching br(d4w.Jacobian, d4w.Forcing, "SimplicialLDLT");
+        gsVector<real_t> tangentU0(3); tangentU0 << 0,0,1;
+        Branching::analysis res;
+        const BStatus::type st = br.analyse(Ureg,0.1,true,tangentU0,1.0,res);
+        gsInfo << "  [NotApplicable 6-arg] st="<<st<<" rule="<<res.rule<<"\n";
+        CHECK_EQUAL((index_t)BStatus::Success,(index_t)st);
+        CHECK_EQUAL((index_t)BRule::NotApplicable,(index_t)res.rule);
+        CHECK(res.FmuInRange);
+        CHECK(res.rangeVerified);
+    }
+
+    // ||F_mu|| overflows, so the final guard fails at a d = 0 (NotApplicable-eligible) point --
+    // the rule the final guard leaves behind must be the ORIGINAL hybrid-rule verdict, not
+    // NotApplicable.
+    {
+        gsMatrix<real_t> K0 = gsMatrix<real_t>::Zero(3,3);
+        K0(0,0)=1; K0(1,1)=2; K0(2,2)=3;
+        gsVector<real_t> Fmu(3); Fmu << 1e200,1e200,1e200;
+        AlmBranchProblem lp = linearBranchProblem(K0,Fmu);
+        gsVector<real_t> U0 = gsVector<real_t>::Zero(3);
+        {
+            Branching br(lp.Jacobian, lp.Forcing, "SimplicialLDLT");
+            Branching::analysis res;
+            const BStatus::type st = br.analyse(U0,0.0,true,res);
+            gsInfo << "  [overflow guard, 4-arg] st="<<st<<" rule="<<res.rule<<"\n";
+            CHECK_EQUAL((index_t)BStatus::InvalidInput,(index_t)st);
+            CHECK_EQUAL((index_t)st,(index_t)res.outcome);
+            CHECK_EQUAL((index_t)BRule::AssumedNoTangent,(index_t)res.rule);
+        }
+        {
+            Branching br(lp.Jacobian, lp.Forcing, "SimplicialLDLT");
+            gsVector<real_t> tangentU0 = gsVector<real_t>::Zero(3);
+            Branching::analysis res;
+            const BStatus::type st = br.analyse(U0,0.0,true,tangentU0,1.0,res);
+            gsInfo << "  [overflow guard, 6-arg] st="<<st<<" rule="<<res.rule<<"\n";
+            CHECK_EQUAL((index_t)BStatus::InvalidInput,(index_t)st);
+            CHECK_EQUAL((index_t)st,(index_t)res.outcome);
+            CHECK_EQUAL((index_t)BRule::Tangent,(index_t)res.rule);
+        }
+    }
+
+    // muStar edges: a non-Double point gives diagnose() Success with computed == false, and
+    // fine/coarse stay at their coefficients() default (muStarDefined false, muStar 0, FDStep 0).
+    {
+        Branching br(d4w.Jacobian, d4w.Forcing, "SimplicialLDLT");
+        Branching::diagnostics diag;
+        const BStatus::type st = br.diagnose(Ureg, 0.1, true, diag);
+        gsInfo << "  [muStar edge, regular] st="<<st<<" computed="<<diag.computed<<"\n";
+        CHECK_EQUAL((index_t)BStatus::Success,(index_t)st);
+        CHECK(!diag.computed);
+        CHECK(!diag.fine.muStarDefined);
+        CHECK_EQUAL(0.0, diag.fine.muStar);
+        CHECK_EQUAL(0.0, diag.fine.FDStep);
+        CHECK(!diag.coarse.muStarDefined);
+        CHECK_EQUAL(0.0, diag.coarse.muStar);
+        CHECK_EQUAL(0.0, diag.coarse.FDStep);
+    }
+    {
+        AlmBranchProblem tc = twoCylinderBranchProblem();
+        Branching br(tc.Jacobian, tc.Forcing, "SimplicialLDLT");
+        const real_t s = 1.0/math::sqrt(2.0);
+        gsVector<real_t> U(2); U << 0,0;
+        gsVector<real_t> tangentU0(2); tangentU0 << s, s;
+        Branching::diagnostics diag;
+        const BStatus::type st = br.diagnose(U, 1.0, true, tangentU0, 0.0, diag);
+        gsInfo << "  [muStar edge, F3 multOne] st="<<st<<" computed="<<diag.computed
+               <<" point.type="<<diag.point.type<<"\n";
+        CHECK_EQUAL((index_t)BStatus::Success,(index_t)st);
+        CHECK_EQUAL((index_t)BType::DoubleKernelMultiplicityOne,(index_t)diag.point.type);
+        CHECK(!diag.computed);
+        CHECK(!diag.fine.muStarDefined);
+        CHECK_EQUAL(0.0, diag.fine.muStar);
+        CHECK_EQUAL(0.0, diag.fine.FDStep);
+        CHECK(!diag.coarse.muStarDefined);
+        CHECK_EQUAL(0.0, diag.coarse.muStar);
+        CHECK_EQUAL(0.0, diag.coarse.FDStep);
+    }
+}
+
+// ===========================================================================
+// 37. computed stays false on AssemblyFailed: a degree-3 FD point beyond the caller's valid range
+// ===========================================================================
+TEST(computed_false_on_assembly_failure)
+{
+    AlmBranchProblem d4w = d4wBranchProblem();
+    gsVector<real_t> U0(3); U0<<0,0,0;
+    gsVector<real_t> tangentU0(3); tangentU0<<0,0,1;
+
+    // (a) forcing fails for |L| > 1e-5: the fine Fmumu step (~6.06e-6) passes, the coarse step
+    // (~2.42e-5) fails.
+    {
+        AlmBranchProblem wrapped = d4w;
+        wrapped.Forcing = [d4w](const gsVector<real_t> & U, const real_t L, gsVector<real_t> & r) -> bool
+        {
+            if (math::abs(L) > 1e-5) return false;
+            return d4w.Forcing(U,L,r);
+        };
+        Branching br(wrapped.Jacobian, wrapped.Forcing, "SimplicialLDLT");
+        Branching::diagnostics diag;
+        const BStatus::type st = br.diagnose(U0,0.0,true,tangentU0,1.0,diag);
+        gsInfo << "  [forcing fails, |L|>1e-5] st="<<st<<" outcome="<<diag.outcome<<" computed="<<diag.computed
+               <<" point.type="<<diag.point.type<<"\n";
+        CHECK_EQUAL((index_t)BStatus::AssemblyFailed,(index_t)st);
+        CHECK_EQUAL((index_t)st,(index_t)diag.outcome);
+        CHECK(!diag.computed);
+        CHECK_EQUAL((index_t)BType::Double,(index_t)diag.point.type);
+    }
+    // (b) forcing fails for L != 0
+    {
+        AlmBranchProblem wrapped = d4w;
+        wrapped.Forcing = [d4w](const gsVector<real_t> & U, const real_t L, gsVector<real_t> & r) -> bool
+        {
+            if (L != 0.0) return false;
+            return d4w.Forcing(U,L,r);
+        };
+        Branching br(wrapped.Jacobian, wrapped.Forcing, "SimplicialLDLT");
+        Branching::diagnostics diag;
+        const BStatus::type st = br.diagnose(U0,0.0,true,tangentU0,1.0,diag);
+        gsInfo << "  [forcing fails, L!=0] st="<<st<<" outcome="<<diag.outcome<<" computed="<<diag.computed<<"\n";
+        CHECK_EQUAL((index_t)BStatus::AssemblyFailed,(index_t)st);
+        CHECK_EQUAL((index_t)st,(index_t)diag.outcome);
+        CHECK(!diag.computed);
+    }
+}
+
+// ===========================================================================
+// 38. Fixture F2s self-consistency (mu-coupling scaled, sMu = 1 reproduces F2 exactly)
+// ===========================================================================
+TEST(f2s_fixture_self_consistency)
+{
+    const gsVector<real_t> U3 = (gsVector<real_t>(3) << 0.3,-0.2,0.1).finished();
+    const real_t L = 0.05;
+    checkFixtureSelfConsistency(d3wScaledMuBranchProblem(1.0,0.5), U3, L);
+    checkFixtureSelfConsistency(d3wScaledMuBranchProblem(0.25,0.5), U3, L);
+}
+
+// ===========================================================================
+// 38b. Fixture F2e self-consistency (cubic amplitude e, quadratic amplitude g); (e,g) = (0,1)
+//      reproduces fixture F2's VALUES (a reduction guard, not a claim of bitwise identity: the
+//      expression trees differ)
+// ===========================================================================
+TEST(f2e_fixture_self_consistency)
+{
+    const gsVector<real_t> U3 = (gsVector<real_t>(3) << 0.3,-0.2,0.1).finished();
+    const real_t L = 0.05;
+    checkFixtureSelfConsistency(d3wCubicBranchProblem(1.0,2.0,0.5), U3, L);
+    checkFixtureSelfConsistency(d3wCubicBranchProblem(-0.7,1.3,0.5), U3, L);
+
+    const AlmBranchProblem f2e0 = d3wCubicBranchProblem(0.0,1.0,0.5);
+    const AlmBranchProblem f2   = d3wBranchProblem(0.5);
+
+    const gsVector<real_t> Rdiff = f2e0.Residual(U3,L) - f2.Residual(U3,L);
+    gsInfo << "  [F2e reduction] |R_F2e - R_F2|="<<Rdiff.cwiseAbs().maxCoeff()<<"\n";
+    CHECK(Rdiff.cwiseAbs().maxCoeff() <= 1e-14);
+
+    gsSparseMatrix<real_t> Ke0sp, Kf2sp;
+    CHECK(f2e0.Jacobian(U3,L,Ke0sp));
+    CHECK(f2.Jacobian(U3,L,Kf2sp));
+    const gsMatrix<real_t> Kdiff = gsMatrix<real_t>(Ke0sp) - gsMatrix<real_t>(Kf2sp);
+    gsInfo << "  [F2e reduction] |J_F2e - J_F2|="<<Kdiff.cwiseAbs().maxCoeff()<<"\n";
+    CHECK(Kdiff.cwiseAbs().maxCoeff() <= 1e-14);
+
+    gsVector<real_t> fe0, ff2;
+    CHECK(f2e0.Forcing(U3,L,fe0));
+    CHECK(f2.Forcing(U3,L,ff2));
+    const gsVector<real_t> Fdiff = fe0 - ff2;
+    gsInfo << "  [F2e reduction] |Forcing_F2e - Forcing_F2|="<<Fdiff.cwiseAbs().maxCoeff()<<"\n";
+    CHECK(Fdiff.cwiseAbs().maxCoeff() <= 1e-14);
+}
+
+// ===========================================================================
+// 39. Huge but finite kappa keeps the degree-2 block: fixture F2s at sMu = 1e-200, c = 0
+// ===========================================================================
+TEST(huge_kappa_keeps_degree2_block)
+{
+    AlmBranchProblem f2s = d3wScaledMuBranchProblem(1e-200, 0.0);
+    Branching br(f2s.Jacobian, f2s.Forcing, "SimplicialLDLT");
+    gsVector<real_t> U0(3); U0<<0,0,0;
+    gsVector<real_t> tangentU0(3); tangentU0<<0,0,1;
+    Branching::diagnostics diag;
+    const BStatus::type st = br.diagnose(U0,0.0,true,tangentU0,1.0,diag);
+    gsInfo << "  [huge kappa] st="<<st<<" computed="<<diag.computed<<" fine.cubicComputed="
+           <<diag.fine.cubicComputed<<" coarse.cubicComputed="<<diag.coarse.cubicComputed<<"\n";
+    CHECK_EQUAL((index_t)BStatus::Success,(index_t)st);
+    CHECK(diag.computed);
+    CHECK(!diag.fine.cubicComputed);
+    CHECK(!diag.coarse.cubicComputed);
+
+    const Branching::coefficients & fine = diag.fine;
+    gsInfo << "  [huge kappa] b2="<<fine.b2<<" kappa0="<<fine.kappa0<<" kappa1="<<fine.kappa1
+           <<" a3.size()="<<fine.a3.size()<<" y3.size()="<<fine.y3.size()
+           <<" muStarDefined="<<fine.muStarDefined<<" muStar="<<fine.muStar
+           <<" t0Effect="<<fine.t0Effect<<" p2="<<fine.p2<<" maxRel2Scaled="<<fine.maxRel2Scaled<<"\n";
+    CHECK(fine.b2 != 0.0);
+    CHECK_EQUAL(0.0, fine.kappa0);
+    CHECK_EQUAL(0.0, fine.kappa1);
+    CHECK_EQUAL(0, fine.a3.size());
+    CHECK_EQUAL(0, fine.y3.size());
+    CHECK(!fine.muStarDefined);
+    CHECK_EQUAL(0.0, fine.muStar);
+    CHECK_EQUAL(0.0, fine.t0Effect);
+    CHECK(fine.a2.allFinite());
+    CHECK(math::abs(fine.p2 - 1.0) <= 1e-5);
+    CHECK(fine.maxRel2Scaled >= 1.0);
+}
+
+// ===========================================================================
+// 40. Overloads and step sets: fine/coarse FDStep bitwise x4, stepScale = 1 at U=0,L=0, 4-arg vs
+//     6-arg diagnose agree bitwise on fine.a2/B/a3
+// ===========================================================================
+TEST(overloads_and_step_sets)
+{
+    AlmBranchProblem d4w = d4wBranchProblem();
+    gsVector<real_t> U0(3); U0<<0,0,0;
+    gsVector<real_t> tangentU0(3); tangentU0<<0,0,1;
+
+    Branching br4(d4w.Jacobian, d4w.Forcing, "SimplicialLDLT");
+    Branching::diagnostics diag4;
+    const BStatus::type st4 = br4.diagnose(U0,0.0,true,diag4);
+    CHECK_EQUAL((index_t)BStatus::Success,(index_t)st4);
+    CHECK(diag4.computed);
+
+    Branching br6(d4w.Jacobian, d4w.Forcing, "SimplicialLDLT");
+    Branching::diagnostics diag6;
+    const BStatus::type st6 = br6.diagnose(U0,0.0,true,tangentU0,1.0,diag6);
+    CHECK_EQUAL((index_t)BStatus::Success,(index_t)st6);
+    CHECK(diag6.computed);
+
+    // FDStep/stepScale are scalars (safe to read even if !computed), but only meaningful once
+    // diagnose() actually computed a step set.
+    if (diag4.computed)
+    {
+        const real_t fdStepOpt = Branching::defaultOptions().getReal("FDStep");
+        gsInfo << "  [step sets] fine.FDStep="<<diag4.fine.FDStep<<" (expect "<<fdStepOpt<<") coarse.FDStep="
+               <<diag4.coarse.FDStep<<" (expect "<<4.0*diag4.fine.FDStep<<")\n";
+        CHECK_EQUAL(fdStepOpt, diag4.fine.FDStep);
+        CHECK_EQUAL(4.0*diag4.fine.FDStep,  diag4.coarse.FDStep);
+        CHECK_EQUAL(4.0*diag4.fine.FDStep3, diag4.coarse.FDStep3);
+        CHECK_EQUAL(1.0, diag4.fine.stepScaleU);
+        CHECK_EQUAL(1.0, diag4.fine.stepScaleL);
+    }
+
+    gsInfo << "  [step sets] 4-arg rule="<<diag4.point.rule<<" 6-arg rule="<<diag6.point.rule<<"\n";
+    CHECK_EQUAL((index_t)BRule::AssumedNoTangent,(index_t)diag4.point.rule);
+    CHECK_EQUAL((index_t)BRule::Tangent,(index_t)diag6.point.rule);
+
+    // a2/B are degree-2 (safe once computed); a3 is degree-3 and additionally needs cubicComputed
+    // on BOTH sides before the Eigen == comparison touches its storage.
+    if (diag4.computed && diag6.computed)
+    {
+        gsInfo << "  [step sets] fine.a2 (4-arg)=("<<diag4.fine.a2.row(0)<<" ; "<<diag4.fine.a2.row(1)
+               <<") (6-arg)=("<<diag6.fine.a2.row(0)<<" ; "<<diag6.fine.a2.row(1)<<")\n";
+        CHECK(diag4.fine.a2 == diag6.fine.a2);
+        CHECK(diag4.fine.B  == diag6.fine.B);
+
+        CHECK(diag4.fine.cubicComputed);
+        CHECK(diag6.fine.cubicComputed);
+        if (diag4.fine.cubicComputed && diag6.fine.cubicComputed)
+        {
+            gsInfo << "  [step sets] fine.a3 (4-arg) vs (6-arg): max|diff|="
+                   <<(diag4.fine.a3 - diag6.fine.a3).cwiseAbs().maxCoeff()<<"\n";
+            CHECK(diag4.fine.a3 == diag6.fine.a3);
+        }
+    }
+}
+
+// ===========================================================================
+// 41. Purity of gsALMBase::branchPointDiagnostics on a real gsALMBase subclass (both with and
+//     without a state-dependent forcing function bound)
+// ===========================================================================
+
+/// gsALMBase::branchPointDiagnostics's purity contract exercised on a real subclass: a counting
+/// sentinel Jacobian_t that always returns false (so it cannot, by itself, assemble anything),
+/// plus an override of the F9 hook the diagnostics helper actually binds. If the helper's factored
+/// solver, kernel or FD kit ever fell through to the ALM's own m_solver/m_jacMat/m_V, EITHER this
+/// sentinel would be called, or the recorded before/after state below would disagree.
+class DiagPurityALM : public gsALMLoadControl<real_t>
+{
+    typedef gsALMLoadControl<real_t> Base;
+public:
+    DiagPurityALM(gsStructuralAnalysisOps<real_t>::Jacobian_t & J, gsStructuralAnalysisOps<real_t>::ALResidual_t & R,
+                  gsVector<real_t> & F, const AlmBranchProblem & prob)
+    : Base(J,R,F), m_prob(prob), m_hookCalls(0) {}
+
+    /// Installs a known state directly into the protected members the diagnostics helper must
+    /// leave untouched, and factorises \a K on the solver it must also leave untouched.
+    void installState(const gsVector<real_t> & V, const gsVector<real_t> & Vleft, real_t err,
+                      const gsSparseMatrix<real_t> & K)
+    { this->m_V = V; this->m_Vleft = Vleft; this->m_SPModeError = err; this->m_jacMat = K; this->factorizeMatrix(K); }
+
+    gsMatrix<real_t> jacMatDense() const { return gsMatrix<real_t>(this->m_jacMat); }
+    gsVector<real_t> baseSolve(const gsVector<real_t> & rhs) { return this->solveSystem(rhs); }
+    index_t hookCalls() const { return m_hookCalls; }
+
+protected:
+    bool _assembleBranchJacobian(const gsVector<real_t> & U, const real_t L, gsSparseMatrix<real_t> & K) override
+    { ++m_hookCalls; return m_prob.Jacobian(U, L, K); }
+
+private:
+    AlmBranchProblem m_prob;
+    index_t          m_hookCalls;
+};
+
+TEST(branch_point_diagnostics_purity)
+{
+    AlmBranchProblem prob = d4wBranchProblem();
+
+    index_t sentinelCalls = 0;
+    gsStructuralAnalysisOps<real_t>::Jacobian_t sentinelJac =
+        [&sentinelCalls](gsVector<real_t> const &, gsSparseMatrix<real_t> &) -> bool
+        { ++sentinelCalls; return false; };
+    gsStructuralAnalysisOps<real_t>::ALResidual_t R =
+        [](gsVector<real_t> const & u, real_t lambda, gsVector<real_t> & result) -> bool
+        { result = d4wResidual(u,lambda,3.0,0.5,1.0); return true; };
+    gsVector<real_t> F(3); F << 0,0,1;
+
+    DiagPurityALM alm(sentinelJac, R, F, prob);
+    alm.setForcingFunction(prob.Forcing);
+    alm.applyOptions();
+    gsVector<real_t> Uref(3); Uref << 0.3,-0.2,0.1;
+    const real_t Lref = 0.05;
+    alm.setSolution(Uref, Lref);
+
+    gsVector<real_t> Vin(3); Vin << 1.0,2.0,3.0; Vin /= math::sqrt(14.0);
+    gsVector<real_t> Vleftin(3); Vleftin << 3.0,-1.0,2.0; Vleftin /= math::sqrt(14.0);
+    const real_t errIn = 0.125;
+    gsMatrix<real_t> Kfac(3,3);
+    Kfac << 4,1,0, 1,3,1, 0,1,2;
+    gsSparseMatrix<real_t> KfacSp; toSparseDense(Kfac,KfacSp);
+    alm.installState(Vin, Vleftin, errIn, KfacSp);
+
+    const gsVector<real_t> Vbefore      = alm.solutionV();
+    const gsVector<real_t> VleftBefore  = alm.solutionVLeft();
+    const real_t errBefore              = alm.criticalModeError();
+    const gsVector<real_t> Ubefore      = alm.solutionU();
+    const real_t Lbefore                = alm.solutionL();
+    const gsMatrix<real_t> jacBefore    = alm.jacMatDense();
+    gsVector<real_t> rhs(3); rhs << 1,-1,2;
+    const gsVector<real_t> solveBefore  = alm.baseSolve(rhs);
+
+    gsVector<real_t> tangentU0(3); tangentU0 << 0,0,1;
+    gsALMBranching<real_t>::diagnostics diag;
+    const BStatus::type st = alm.branchPointDiagnostics(gsVector<real_t>::Zero(3), 0.0, tangentU0, 1.0, diag);
+    gsInfo << "  [purity] st="<<st<<" computed="<<diag.computed<<" hookCalls="<<alm.hookCalls()
+           <<" sentinelCalls="<<sentinelCalls<<"\n";
+    CHECK_EQUAL((index_t)BStatus::Success,(index_t)st);
+    CHECK(diag.computed);
+
+    CHECK(alm.solutionV()     == Vbefore);
+    CHECK(alm.solutionVLeft() == VleftBefore);
+    CHECK_EQUAL(errBefore, alm.criticalModeError());
+    CHECK(alm.solutionU()     == Ubefore);
+    CHECK_EQUAL(Lbefore, alm.solutionL());
+    CHECK(alm.jacMatDense()   == jacBefore);
+    CHECK(alm.baseSolve(rhs)  == solveBefore);
+
+    CHECK_EQUAL(0, sentinelCalls);
+    CHECK(alm.hookCalls() > 0);
+
+    Branching direct(prob.Jacobian, prob.Forcing, "SimplicialLDLT");
+    Branching::diagnostics diagDirect;
+    const BStatus::type stDirect =
+        direct.diagnose(gsVector<real_t>::Zero(3), 0.0, true, tangentU0, 1.0, diagDirect);
+    gsInfo << "  [purity, direct] st="<<stDirect<<" computed="<<diagDirect.computed<<"\n";
+    CHECK_EQUAL((index_t)BStatus::Success,(index_t)stDirect);
+    CHECK(diagDirect.computed);
+    if (diag.computed && diagDirect.computed)
+    {
+        CHECK(diag.point.right.basis == diagDirect.point.right.basis);
+        CHECK(diag.fine.a2 == diagDirect.fine.a2);
+        CHECK(diag.fine.B  == diagDirect.fine.B);
+        CHECK(diag.fine.cubicComputed);
+        CHECK(diagDirect.fine.cubicComputed);
+        if (diag.fine.cubicComputed && diagDirect.fine.cubicComputed)
+            CHECK(diag.fine.a3 == diagDirect.fine.a3);
+    }
+
+    // Second probe WITHOUT setForcingFunction: the constant m_forcing = (0,0,1) path. At D4's
+    // branch point a2 is exactly 0 (the kernel-plane directions kill every F_psipsi term, see
+    // d4wFpsipsiClosed at x = y = 0), so kappa0 = kappa1 = -0 exactly, not FD noise: D3FMixed's
+    // cL argument is then exactly 0 on every degree-3 call, and its forcing half never runs on
+    // EITHER path (the `if (cL != T(0))` guard is false for a signed zero). F_mu = (0,0,-1) at U*
+    // on both paths too, so this fixture cannot separate the two forcing-binding paths at all --
+    // fine.a3/B come out BITWISE identical, and the 1e-12 tolerance below is not being exercised.
+    index_t sentinelCalls2 = 0;
+    gsStructuralAnalysisOps<real_t>::Jacobian_t sentinelJac2 =
+        [&sentinelCalls2](gsVector<real_t> const &, gsSparseMatrix<real_t> &) -> bool
+        { ++sentinelCalls2; return false; };
+    DiagPurityALM alm2(sentinelJac2, R, F, prob);
+    alm2.applyOptions();
+    alm2.setSolution(Uref, Lref);
+    alm2.installState(Vin, Vleftin, errIn, KfacSp);
+    gsALMBranching<real_t>::diagnostics diag2;
+    const BStatus::type st2 = alm2.branchPointDiagnostics(gsVector<real_t>::Zero(3), 0.0, tangentU0, 1.0, diag2);
+    CHECK_EQUAL((index_t)BStatus::Success,(index_t)st2);
+    CHECK(diag2.computed);
+
+    // a3/B are subtracted across two independent diagnostics() calls: gate on both being computed,
+    // both having a cubic block, and matching shapes, before the Eigen subtraction touches storage.
+    const bool a3Comparable = diag.computed && diag2.computed
+                            && diag.fine.cubicComputed && diag2.fine.cubicComputed
+                            && diag.fine.a3.rows() == diag2.fine.a3.rows()
+                            && diag.fine.a3.cols() == diag2.fine.a3.cols()
+                            && diag.fine.B.rows()  == diag2.fine.B.rows()
+                            && diag.fine.B.cols()  == diag2.fine.B.cols();
+    if (a3Comparable)
+    {
+        const real_t maxDiffA3 = (diag.fine.a3 - diag2.fine.a3).cwiseAbs().maxCoeff();
+        const real_t maxDiffB  = (diag.fine.B  - diag2.fine.B ).cwiseAbs().maxCoeff();
+        gsInfo << "  [purity, no forcingFun] max|diff a3|="<<maxDiffA3<<" max|diff B|="<<maxDiffB<<"\n";
+        CHECK(maxDiffA3 <= 1e-12);
+        CHECK(maxDiffB  <= 1e-12);
+    }
+    else
+    {
+        gsInfo << "  [purity, no forcingFun] NOT comparable: computed="<<diag.computed<<"/"<<diag2.computed
+               <<" cubicComputed="<<diag.fine.cubicComputed<<"/"<<diag2.fine.cubicComputed<<"\n";
+        CHECK(a3Comparable);
     }
 }
 

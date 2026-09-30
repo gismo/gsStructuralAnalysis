@@ -2029,6 +2029,32 @@ gsALMBase<T>::computeBranchTangent(const gsVector<T> & Ustar, const T & Lstar,
   return branchTangent::Success;
 }
 
+// Binds a gsALMBranching<T> helper (stateless: jac callback, forcing callback/constant Force,
+// solver name, its OWN gsOptionList -- see gsALMBranching.h) to this solver's own F9 hook and
+// forcing, and runs diagnose() -- see this method's doxygen for the purity contract and the
+// default-hook @warning.
+template <class T>
+typename gsALMBranching<T>::status::type
+gsALMBase<T>::branchPointDiagnostics(const gsVector<T> & Ustar, const T & Lstar,
+                                     const gsVector<T> & tangentU0, const T & tangentL0,
+                                     typename gsALMBranching<T>::diagnostics & result,
+                                     const gsOptionList & branchingOptions)
+{
+  typename gsALMBranching<T>::BranchJacobian_t jac =
+    [this](const gsVector<T> & U, const T L, gsSparseMatrix<T> & K) -> bool
+    { return this->_assembleBranchJacobian(U, L, K); };
+
+  const bool selfAdjoint = this->_solverIsSelfAdjoint();
+  const std::string solverName = m_options.getString("Solver");
+
+  gsALMBranching<T> helper = m_forcingFun
+    ? gsALMBranching<T>(jac, m_forcingFun, solverName)
+    : gsALMBranching<T>(jac, m_forcing,    solverName);
+  helper.setOptions(branchingOptions);
+
+  return helper.diagnose(Ustar, Lstar, selfAdjoint, tangentU0, tangentL0, result);
+}
+
 // ------------------------------------------------------------------------------------------------------------
 // ---------------------------------------Output functions-----------------------------------------------------
 // ------------------------------------------------------------------------------------------------------------
