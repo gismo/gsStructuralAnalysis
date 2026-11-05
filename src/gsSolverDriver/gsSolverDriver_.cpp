@@ -27,6 +27,8 @@
 #include <gsStructuralAnalysis/src/gsSolverDriver/gsNewtonCorrector.h>
 #include <gsStructuralAnalysis/src/gsSolverDriver/gsContinuationDriver.h>
 #include <gsStructuralAnalysis/src/gsSolverDriver/gsContinuationDriver.hpp>
+#include <gsStructuralAnalysis/src/gsSolverDriver/gsTimeDriver.h>
+#include <gsStructuralAnalysis/src/gsSolverDriver/gsTimeDriver.hpp>
 #include <gsStructuralAnalysis/src/gsSolverDriver/gsStabilityAnalysis.h>
 #include <gsStructuralAnalysis/src/gsSolverDriver/gsStabilityAnalysis.hpp>
 
@@ -39,10 +41,13 @@ namespace gismo
     STRUCT_TEMPLATE_INST gsPathPoint<real_t>;
     STRUCT_TEMPLATE_INST gsStepContext<real_t>;
     STRUCT_TEMPLATE_INST gsContinuationProblem<real_t>;
+    STRUCT_TEMPLATE_INST gsDynamicProblem<real_t>;
     CLASS_TEMPLATE_INST gsConvergenceTest<real_t>;
     CLASS_TEMPLATE_INST gsRelResidualTest<real_t>;
     CLASS_TEMPLATE_INST gsAbsResidualTest<real_t>;
     CLASS_TEMPLATE_INST gsRelUpdateTest<real_t>;
+    CLASS_TEMPLATE_INST gsGuardedRelResidualTest<real_t>;
+    CLASS_TEMPLATE_INST gsCurrentRelUpdateTest<real_t>;
     CLASS_TEMPLATE_INST gsPathConstraintTest<real_t>;
     CLASS_TEMPLATE_INST gsMinIterTest<real_t>;
     CLASS_TEMPLATE_INST gsMaxIterTest<real_t>;
@@ -61,5 +66,6 @@ namespace gismo
     CLASS_TEMPLATE_INST gsStepController<real_t>;
     CLASS_TEMPLATE_INST gsNewtonCorrector<real_t>;
     CLASS_TEMPLATE_INST gsContinuationDriver<real_t>;
+    CLASS_TEMPLATE_INST gsTimeDriver<real_t>;
     CLASS_TEMPLATE_INST gsStabilityAnalysis<real_t>;
 }

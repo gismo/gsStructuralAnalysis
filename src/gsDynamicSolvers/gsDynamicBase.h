@@ -201,7 +201,13 @@ public:
     // Returns the current time step
     virtual T getTimeStep() const {return m_options.getReal("DT"); }
 
-    /// Perform one time step
+    /** @brief Perform one time step of size @a dt from the stored state and time.
+
+        On gsStatus::Success the time advances by @a dt. On any other status
+        the time is unchanged; whether U, V, A are unchanged depends on the
+        scheme (gsDynamicNewmark<T,true> guarantees it; schemes that update
+        in place may leave the failed iterate).
+    */
     virtual gsStatus step(T dt)
     {
         if (m_preStepCallback && !m_preStepCallback(m_time,dt,m_options))
@@ -211,7 +217,8 @@ public:
         }
 
         gsStatus status = this->_step(m_time,dt,m_U,m_V,m_A);
-        m_time += dt;
+        if (status == gsStatus::Success)
+            m_time += dt;
         m_status = status;
         return status;
     }
@@ -221,6 +228,19 @@ public:
         return this->step(m_options.getReal("DT"));
     }
 
+    /** @brief Perform one time step of size @a dt from time @a t on the given state.
+
+        Does not touch the stored time, state or status. It may write mutable
+        caches: the diagnostic numIterations(), and for the explicit schemes
+        (gsDynamicExplicitEuler, gsDynamicRK4) the inverse-mass representation.
+        Used by XBraid, which keeps its own time and state.
+
+        @param[in]     t  time at the start of the step
+        @param[in]     dt time step
+        @param[in,out] U  displacements
+        @param[in,out] V  velocities
+        @param[in,out] A  accelerations
+    */
     virtual gsStatus step(const T t, const T dt, gsVector<T> & U, gsVector<T> & V, gsVector<T> & A) const
     {
         return _step(t,dt,U,V,A);
@@ -236,7 +256,14 @@ public:
     /// True if the method converged
     virtual bool converged() const {return m_status==gsStatus::Success;}
 
-    /// Returns the number of Newton iterations performed
+    /** @brief Returns the number of Newton updates of the last step performed
+        by this object through either step entry.
+
+        0 when the step was refused before any update; -1 before the first
+        step, and always for schemes that do not set it. The value is a
+        mutable diagnostic: concurrent const steps on one object race on it (and, for the
+        explicit schemes, on the inverse-mass cache).
+    */
     virtual index_t numIterations() const { return m_numIterations;}
 
     virtual const gsVector<T> & displacements() const {return this->solutionU();}

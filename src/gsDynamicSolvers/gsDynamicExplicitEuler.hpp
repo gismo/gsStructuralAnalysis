@@ -110,7 +110,8 @@ gsDynamicExplicitEuler<T,_NL>::_step_impl(const T t, const T dt, gsVector<T> & U
 
   this->_initOutput();
   sol.topRows(N) += dt * Vold;
-  massRhs = - R - C * Vold;
+  // M a = R(U,t) - C V, with R = Fext - Fint
+  massRhs = R - C * Vold;
   this->_applyMassInverse(t, massRhs, massSolve);
   sol.bottomRows(N) += dt * massSolve;
   this->_stepOutput(0,sol.norm(),0.);

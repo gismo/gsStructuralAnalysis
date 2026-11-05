@@ -13,6 +13,12 @@
 
 #pragma once
 
+#include <gsStructuralAnalysis/src/gsSolverDriver/gsTimeDriver.h>
+#include <gsStructuralAnalysis/src/gsSolverDriver/gsContinuationProblem.h>
+#include <gsStructuralAnalysis/src/gsSolverDriver/gsStateSpace.h>
+#include <gsStructuralAnalysis/src/gsSolverDriver/gsConvergenceTest.h>
+#include <gsStructuralAnalysis/src/gsSolverDriver/gsSolverDriverTypes.h>
+
 namespace gismo
 {
 
@@ -79,74 +85,88 @@ template <bool _nonlinear>
 typename std::enable_if<(_nonlinear==true), gsStatus>::type
 gsDynamicNewmark<T,_NL>::_step_impl(const T t, const T dt, gsVector<T> & U, gsVector<T> & V, gsVector<T> & A) const
 {
-  //https://ethz.ch/content/dam/ethz/special-interest/baug/ibk/structural-mechanics-dam/education/femII/presentation_05_dynamics_v3.pdf
-  gsVector<T> Uold = U;
-  gsVector<T> Vold = V;
-  gsVector<T> Aold = A;
+  // Newmark is generalized-alpha with alpha_m = alpha_f = 0, beta = "alpha", gamma = "delta".
+  // Everything the step mutates is local to this call; U, V, A are written by the driver on success only.
+  typedef typename gsConvergenceTest<T>::Ptr Ptr;
 
-  gsVector<T> R;
-  gsSparseMatrix<T> M, C, K;
+  const T alpha = m_options.getReal("alpha");
+  const T delta = m_options.getReal("delta");
+  const T tolF  = m_options.getReal("TolF");
+  const T tolU  = m_options.getReal("TolU");
+  const index_t maxIter = (std::max)(index_t(0), m_options.getInt("MaxIter"));
+  const bool quasi = m_options.getSwitch("Quasi");
+  const index_t quasiIterations = m_options.getInt("QuasiIterations");
+  const std::string solverName = m_options.getString("Solver");
 
-  T alpha = m_options.getReal("alpha");
-  T delta = m_options.getReal("delta");
-
-  gsSparseMatrix<T> lhs;
-  A.setZero();
-  U = Uold + dt*Vold + Aold*(0.5 - alpha)*dt*dt + alpha*dt*dt*A;
-  V = Vold + Aold*(1 - delta)*dt + delta*dt*A;
-  // Computed at t=t0+dt
-  this->_computeMass(t+dt,M);
-  this->_computeDamping(U,t+dt,C);
-  this->_computeResidual(U,t+dt,R);
-
-  gsMatrix<T> rhs = R - C * V - M*(A);
-
-  T tolU = m_options.getReal("TolU");
-  T tolF = m_options.getReal("TolF");
-  T updateNorm   = 10.0*tolU;
-  T residualNorm  = rhs.norm();
-  T residualNorm0 = (residualNorm!=0) ? residualNorm : 1;
-  gsVector<T> dA;
-  T Anorm, dAnorm;
-  this->_initOutput();
-  typename gsSparseSolver<T>::uPtr solver;  
-  for (index_t numIterations = 0; numIterations < m_options.getInt("MaxIter"); ++numIterations)
+  const index_t n = U.size();
+  if (V.size()!=n || A.size()!=n)
   {
-    if ((!m_options.getSwitch("Quasi")) || ((numIterations==0) || (numIterations % m_options.getInt("QuasiIterations") == 0)))
-    {
-      // Computed at t=t0+dt
-      this->_computeDamping(U,t+dt,C);
-      this->_computeJacobian(U,t+dt,K);
-    }
-
-    lhs = M + delta*dt*C + dt*dt*alpha*K;
-
-    solver = gsSparseSolver<T>::get( m_options.getString("Solver") ); 
-    solver->compute(lhs);
-
-    dA = solver->solve(rhs);
-    A += dA;
-    V += dA*delta*dt;
-    U += dA*alpha*dt*dt;
-
-    Anorm = A.norm();
-    dAnorm = dA.norm();
-    updateNorm = (Anorm!=0) ? dAnorm/Anorm : dAnorm;
-
-    this->_computeResidual(U,t+dt,R);
-    rhs = R - C*V - M*A;
-    residualNorm = rhs.norm() / residualNorm0;
-
-    this->_stepOutput(numIterations,residualNorm,updateNorm);
-
-    if ( (updateNorm<tolU && residualNorm<tolF) )
-    {
-        return gsStatus::Success;
-    }
+    m_numIterations = 0;
+    gsWarn<<"gsDynamicNewmark: U, V and A must have the same size\n";
+    return gsStatus::OtherError;
+  }
+  if (!(alpha>0) || !(math::abs(alpha)<std::numeric_limits<T>::infinity()) ||
+      !(math::abs(delta)<std::numeric_limits<T>::infinity()))
+  {
+    m_numIterations = 0;
+    gsWarn<<"gsDynamicNewmark: option alpha must be positive and finite for the nonlinear Newmark method\n";
+    return gsStatus::OtherError;
   }
 
-  gsInfo<<"maximum iterations reached. Solution did not converge\n";
-  return gsStatus::NotConverged;
+  gsVectorStateSpace<T> S(U);
+  gsDynamicProblem<T>   P;
+  // Mass at t+dt, evaluated once per step
+  gsSparseMatrix<T>     Mstep;
+  bool                  MstepValid = false;
+  P.residual = [this,&S](T t1, gsVector<T> & R, gsEvalMode)        { return this->m_Tresidual(S.working(), t1, R); };
+  P.jacobian = [this,&S](T t1, gsSparseMatrix<T> & K)              { return this->m_Tjacobian(S.working(), t1, K); };
+  P.mass     = [this,&Mstep,&MstepValid](T t1, gsSparseMatrix<T> & M)
+               {
+                 if (!MstepValid)
+                 {
+                   if (!this->m_Tmass(t1, Mstep)) return false;
+                   MstepValid = true;
+                 }
+                 M = Mstep;
+                 return true;
+               };
+  // dampingForce stays empty: F_d = C(U) V with C from the same evaluation
+  P.damping  = [this,&S](T t1, const gsVector<T> &, gsSparseMatrix<T> & C) { return this->m_Tdamping(S.working(), t1, C); };
+
+  gsTimeDriver<T> drv(P, S);
+  drv.setParameters(T(0), T(0), alpha, delta);
+
+  // Same tree as gsTimeDriver<T>::makeNewmarkGate; the leaf handles feed the Verbose output
+  memory::shared_ptr< gsGuardedRelResidualTest<T> > resTest(new gsGuardedRelResidualTest<T>(tolF));
+  memory::shared_ptr< gsCurrentRelUpdateTest<T> >   updTest(new gsCurrentRelUpdateTest<T>(tolU));
+  memory::shared_ptr< gsAllTest<T> > all(new gsAllTest<T>());
+  all->add(Ptr(new gsMinIterTest<T>(1))).add(Ptr(resTest)).add(Ptr(updTest));
+  memory::shared_ptr< gsAnyTest<T> > any(new gsAnyTest<T>());
+  any->add(Ptr(all)).add(Ptr(new gsMaxIterTest<T>(maxIter)));
+  drv.setTest(Ptr(any));
+  drv.setQuasi(quasi, quasiIterations);
+  drv.linearSolver().setSolver(solverName, true);
+
+  if (m_options.getSwitch("Verbose"))
+  {
+    this->_initOutput();
+    drv.addObserver([this,&resTest,&updTest](const gsStepEvent<T> & e)
+    {
+      if (e.kind == gsStepEvent<T>::IterationDone)
+        this->_stepOutput(e.ctx.iteration-1, resTest->value(), updTest->value());
+    });
+  }
+  drv.setup();
+
+  // Abar is a separate vector: the driver returns the algorithmic acceleration in it
+  gsVector<T> Abar = A;
+  gsSolverReport rep;
+  const gsStatus st = drv.step(t, dt, U, V, A, Abar, &rep);
+  m_numIterations = (std::max)(index_t(0), rep.iteration);
+
+  if (st == gsStatus::NotConverged && rep.failedOp == gsDriverOp::None)
+    gsInfo<<"maximum iterations reached. Solution did not converge\n";
+  return st;
 }
 
 template <class T, bool _NL>

@@ -254,6 +254,83 @@ private:
 };
 
 /**
+   @brief Relative residual test with a zero-basis guard:
+   \f$\|R\|/\text{basis} < \text{tol}\f$ with the basis the norm of the
+   residual at iteration 0, replaced by 1 when that norm is exactly 0.
+
+   Unlike gsRelResidualTest(R0), a vanishing initial residual does not make
+   the ratio NaN or infinite: the test then measures the absolute residual.
+   A NaN initial residual keeps a NaN basis, so the test never converges.
+
+   Cost of test(): O(n).
+*/
+template<class T>
+class gsGuardedRelResidualTest : public gsConvergenceTest<T>
+{
+public:
+    /// @param[in] tol tolerance
+    explicit gsGuardedRelResidualTest(T tol)
+    : m_tol(tol),
+      m_basis(std::numeric_limits<T>::quiet_NaN()),
+      m_value(std::numeric_limits<T>::quiet_NaN())
+    {}
+
+    void initStep(const gsStepContext<T> & ctx, const gsStateSpace<T> &)
+    {
+        m_basis = ctx.R.norm();
+        if (m_basis == 0)
+            m_basis = 1;
+    }
+
+    gsConvergenceStatus test(const gsStepContext<T> & ctx, const gsStateSpace<T> &)
+    {
+        m_value = ctx.R.norm() / m_basis;
+        return (m_value < m_tol) ? gsConvergenceStatus::Converged : gsConvergenceStatus::Unconverged;
+    }
+
+    T value() const { return m_value; }
+    std::string name() const { return "GuardedRelResidual"; }
+
+private:
+    T m_tol, m_basis, m_value;
+};
+
+/**
+   @brief Relative update test against the current iterate:
+   \f$\|\delta U\|/\|\Delta U\| < \text{tol}\f$, with \f$\Delta U\f$ the
+   accumulated increment as it stands at the test and \f$\delta U\f$ the
+   latest update; the plain \f$\|\delta U\|\f$ when \f$\Delta U = 0\f$.
+
+   The basis is relative to the current accumulated iterate, not to the
+   predictor as in gsRelUpdateTest, so it stays defined when the predictor
+   increment is zero.
+
+   Cost of test(): O(n).
+*/
+template<class T>
+class gsCurrentRelUpdateTest : public gsConvergenceTest<T>
+{
+public:
+    /// @param[in] tol tolerance
+    explicit gsCurrentRelUpdateTest(T tol)
+    : m_tol(tol), m_value(std::numeric_limits<T>::quiet_NaN())
+    {}
+
+    gsConvergenceStatus test(const gsStepContext<T> & ctx, const gsStateSpace<T> &)
+    {
+        const T a = ctx.DeltaU.norm(), d = ctx.deltaU.norm();
+        m_value = (a != 0) ? d / a : d;
+        return (m_value < m_tol) ? gsConvergenceStatus::Converged : gsConvergenceStatus::Unconverged;
+    }
+
+    T value() const { return m_value; }
+    std::string name() const { return "CurrentRelUpdate"; }
+
+private:
+    T m_tol, m_value;
+};
+
+/**
    @brief Path-constraint test: \f$|g|/s^2 < \text{tol}\f$, with
    \f$g\f$ = gsStepContext::constraintResidual and \f$s\f$ =
    gsStepContext::stepSize.

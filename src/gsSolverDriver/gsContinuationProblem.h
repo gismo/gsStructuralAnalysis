@@ -69,4 +69,51 @@ struct gsContinuationProblem
     gsVector<T>     F;              ///< Reference external force, tangent size
 };
 
+/**
+   @brief Closures that define a second-order problem
+   \f$M\ddot U + F_d(U,\dot U) + F_{int}(U) = F_{ext}(t)\f$ for gsTimeDriver.
+
+   The residual, jacobian and the closures below are evaluated at the
+   client's working state, reached only through the gsStateSpace; the
+   velocity enters the damping closures as an argument because it is not part
+   of the state space.
+
+   - <tt>residual(t, R, mode)</tt> writes \f$R = F_{ext}(t) - F_{int}(\text{working})\f$ and
+     <tt>jacobian(t, K)</tt> writes \f$K = \partial F_{int}/\partial U\f$ at
+     the working state. These are the inherited ops of gsContinuationProblem,
+     with the lambda argument read as the time \f$t\f$. External forcing
+     \f$F_{ext}(t)\f$ enters only through <tt>residual</tt>.
+   - The inherited members F and loadDirection are not used by gsTimeDriver.
+   - Signs: M, C and K are positive (semi)definite; the driver solves
+     \f$(M + h\gamma c\,C + h^2\beta c\,K)\,\delta A = r\f$ with
+     \f$r = R - F_d - M A\f$.
+   - A velocity-dependent force, such as the gyroscopic force \f$g(q,v)\f$ of
+     a rod with its tangent \f$C_g = \partial g/\partial v\f$, is given
+     through <tt>dampingForce</tt> and <tt>damping</tt>.
+
+   @tparam T coefficient type
+
+   \ingroup gsStructuralAnalysis
+*/
+template<class T>
+struct gsDynamicProblem : public gsContinuationProblem<T>
+{
+    /// Writes the mass matrix at the working state and time @a t, n x n,
+    /// symmetric positive (semi)definite
+    typedef std::function<bool(T t, gsSparseMatrix<T>& M)> Mass_t;
+    /// Writes the damping tangent \f$C = \partial F_d/\partial V\f$ at the
+    /// working state, time @a t and velocity @a V, n x n
+    typedef std::function<bool(T t, const gsVector<T>& V, gsSparseMatrix<T>& C)> Damping_t;
+    /// Writes the damping force \f$F_d(\text{working}, V)\f$ at time @a t, tangent size
+    typedef std::function<bool(T t, const gsVector<T>& V, gsVector<T>& Fd)> DampingForce_t;
+
+    gsDynamicProblem() {}
+    /// Takes residual and jacobian of @a P; their lambda argument is read as the time t
+    explicit gsDynamicProblem(const gsContinuationProblem<T>& P) : gsContinuationProblem<T>(P) {}
+
+    Mass_t         mass;          ///< Required
+    Damping_t      damping;       ///< Optional; empty means \f$C = 0\f$ and \f$F_d = 0\f$
+    DampingForce_t dampingForce;  ///< Optional; empty means \f$F_d = C V\f$ (C from <tt>damping</tt> at the same evaluation)
+};
+
 } // namespace gismo
