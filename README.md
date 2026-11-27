@@ -299,9 +299,9 @@ gsStaticNewton<T>   staticSolver(matrix,vector);
 ```cpp
 gsSparseMatrix<T>   matrix = any_assembler.function_for_StiffnessMatrix();
 gsVector<T>         vector = any_assembler.function_for_rhs();
-Jacobian_t<T>       Jacobian = { your_jacobian };
-Residual_t<T>       Residual = { your_residual };
-gsStaticNewton<T>   staticSolver(matrix,vector,Jacobian,Residual); // see above documentation for definitions of Jacobian_t and Residual_t
+typename gsStructuralAnalysisOps<T>::Jacobian_t Jacobian = { your_jacobian };
+typename gsStructuralAnalysisOps<T>::Residual_t Residual = { your_residual };
+gsStaticNewton<T>   staticSolver(matrix,vector,Jacobian,Residual); // Jacobian_t and Residual_t: gsStructuralAnalysisOps (gsStructuralAnalysisTypes.h)
 ```
 ##### General use
 ```cpp
@@ -321,7 +321,7 @@ gsVector<T> solVector = staticSolver.solution();
 #### Linear buckling analysis with gsBucklingSolver
 To use the `gsBucklingSolver` class for a structural assembler (`gsElasticityAssembler` or `gsThinShellAssembler`), one simply performs the following steps:
 ```cpp
-Jacobian_t<T>       Jacobian = { your_jacobian };
+typename gsStructuralAnalysisOps<T>::Jacobian_t Jacobian = { your_jacobian };
 gsBucklingSolver<T> buckling(K_L,rhs,Jacobian);
 
 // computation using Eigen
@@ -340,8 +340,8 @@ The implementation includes the *Riks Method*, the *(Consistent) Crisfield Metho
 To use the `gsALMBase` class (here the derived `gsALMCrisfield`) for a structural assembler (`gsElasticityAssembler` or `gsThinShellAssembler`), one simply performs the following steps:
 ```cpp
 gsVector<T>         force = any_assembler.function_for_rhs(); // this is the force of the linear system
-Jacobian_t<T>       Jacobian = { your_jacobian };
-ALResidual_t<T>     ALResidual = { your_arclength_residual }; // Fint - lambda*force
+typename gsStructuralAnalysisOps<T>::Jacobian_t   Jacobian   = { your_jacobian };
+typename gsStructuralAnalysisOps<T>::ALResidual_t ALResidual = { your_arclength_residual }; // Fint - lambda*force
 gsALMCrisfield<T> arcLength(Jacobian, ALResidual, force);
 
 // example for setting options
