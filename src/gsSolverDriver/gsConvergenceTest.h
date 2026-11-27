@@ -76,6 +76,7 @@ template<class T>
 class gsConvergenceTest
 {
 public:
+    /// Shared pointer to a test; trees own their children through it
     typedef memory::shared_ptr<gsConvergenceTest> Ptr;
     virtual ~gsConvergenceTest() {}
 
@@ -539,6 +540,7 @@ template<class T>
 class gsAllTest : public gsConvergenceTest<T>
 {
 public:
+    /// Shared pointer to a test, as gsConvergenceTest::Ptr
     typedef typename gsConvergenceTest<T>::Ptr Ptr;
 
     /// Add a child; throws (GISMO_ENSURE) if @a child is null or a guard.
@@ -598,6 +600,7 @@ template<class T>
 class gsAnyTest : public gsConvergenceTest<T>
 {
 public:
+    /// Shared pointer to a test, as gsConvergenceTest::Ptr
     typedef typename gsConvergenceTest<T>::Ptr Ptr;
 
     /// Add a child; throws (GISMO_ENSURE) if @a child is null.

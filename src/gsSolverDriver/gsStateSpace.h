@@ -193,9 +193,10 @@ public:
     ///
     /// Optional ops that are left empty take the conservative base defaults
     /// of this class: not copyable, no magnitude, no exact inverse, no chart
-    /// pullback. They are not identity/vector-space defaults, because a
-    /// lambda-built space is typically a manifold, and identity defaults
-    /// would silently give chart-biased finite-difference Jacobians.
+    /// pullback, the additive difference() and the identity tangentMap().
+    /// Not copyable, no magnitude and no chart pullback are deliberately not the vector-space defaults, because a
+    /// lambda-built space is typically a manifold, and an identity chart
+    /// pullback would silently give chart-biased finite-difference Jacobians.
     /// Plain vector states use gsVectorStateSpace.
     ///
     /// Typical use: <tt>auto S = gsStateSpace<real_t>::fromOps(n, apply, commit, rollback);</tt>
@@ -315,6 +316,9 @@ template<class T>
 class gsFunctionalStateSpace : public gsStateSpace<T>
 {
 public:
+    /// @name Operation signatures
+    /// Re-exports of the gsStateSpace operation types of the same names.
+    /// @{
     typedef typename gsStateSpace<T>::Apply_t         Apply_t;
     typedef typename gsStateSpace<T>::Commit_t        Commit_t;
     typedef typename gsStateSpace<T>::Rollback_t      Rollback_t;
@@ -324,6 +328,7 @@ public:
     typedef typename gsStateSpace<T>::ChartJacobian_t ChartJacobian_t;
     typedef typename gsStateSpace<T>::Difference_t    Difference_t;
     typedef typename gsStateSpace<T>::TangentMap_t    TangentMap_t;
+    /// @}
 
     /// @brief Constructor; throws (GISMO_ENSURE) if @a n is negative, if
     /// @a apply, @a commit or @a rollback is empty, or if exactly one of

@@ -121,6 +121,7 @@ template<class T>
 class gsPathConstraint
 {
 public:
+    /// Shared pointer to a constraint, as taken by gsContinuationDriver::setConstraint()
     typedef memory::shared_ptr<gsPathConstraint> Ptr;
 
     virtual ~gsPathConstraint() {}

@@ -2586,6 +2586,12 @@ SUITE(gsALMSolver_test)
     /// Both runs start from one march, so the premises (same start, a real
     /// limit point, more than one iteration, finite-difference points
     /// among the recorded Jacobian points) are checked.
+    /// The switched states and the next steps agree only because the stock
+    /// solver classifies the singular point of the truss as a fold (limit
+    /// point) and therefore takes the legacy switch, as the probe always does:
+    /// the probe overrides _computeSingularPoint and never sets the located
+    /// flag. Were the normal-form switch to apply there, the comparison would
+    /// no longer hold.
     TEST(Facade_singular_point_legacy_oracle)
     {
         for (index_t bif = 0; bif < 2; ++bif)
@@ -2793,8 +2799,9 @@ SUITE(gsALMSolver_test)
     /// lambda = 1 + v^2/2), kind 1 the subcritical one g = v - u v - v^3 (u = 1 - v^2,
     /// lambda = 1 - 1.5 v^2), kind 2 the symmetric transcritical one g = v - u v + v^2
     /// (u = 1 + v, lambda = 1 + v - v^2/2). The first bifurcation point spawns a second branch
-    /// when "SingularPoint" is on; legacySwitch picks the legacy branch switch, and without
-    /// followAll only the first half of the new branch is followed.
+    /// when "SingularPoint" is on; legacySwitch picks the legacy branch switch. With the legacy
+    /// switch, or without followAll, only one half of the new branch is followed; with the
+    /// normal-form switch and followAll both halves are, which makes three branches in total.
     struct PitchforkApalm
     {
         typedef gsStructuralAnalysisOps<real_t>::Jacobian_t   Jacobian_t;

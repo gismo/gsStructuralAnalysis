@@ -26,8 +26,8 @@ template <class T, bool _NL>
 void gsDynamicNewmark<T,_NL>::defaultOptions()
 {
   Base::defaultOptions();
-  m_options.addReal("alpha","Beta parameter for Newmark's method, such that 0 =< 2 beta =< 1",0.25);
-  m_options.addReal("delta","Beta parameter for Newmark's method, such that 0 =< gamma =< 1",0.50);
+  m_options.addReal("alpha","Parameter beta of Newmark's method, such that 0 =< 2 beta =< 1",0.25);
+  m_options.addReal("delta","Parameter gamma of Newmark's method, such that 0 =< gamma =< 1",0.50);
 }
 
 
