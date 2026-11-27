@@ -64,7 +64,9 @@ namespace gismo
       \f$K\f$ at the committed point and factorize it (or reuse the
       factorization left by assembleCommittedTangent() at this committed
       point), solve
-      \f$K u_t = \partial R/\partial\lambda\f$; the constraint writes
+      \f$K u_t = \partial R/\partial\lambda\f$ (while a first-step
+      predictor is armed, see setFirstStepPredictor(), no assembly, factorization
+      or solve is made: \f$u_t\f$ is the secant of the armed increment); the constraint writes
       \f$(\Delta U,\Delta\lambda)\f$ and the driver applies \f$\Delta U\f$
       with scale 1;
    -# residual and constraint residual at the predicted point, then
@@ -167,8 +169,8 @@ namespace gismo
    schedule), two triangular solves, O(n) vector work and one
    gsStateSpace::apply(). The predictor costs one Jacobian assembly,
    factorization and solve when the constraint needs the tangent, nothing in
-   secant mode, and only the solve when it reuses the factorization of
-   assembleCommittedTangent().
+   secant mode or with an armed first-step predictor, and only the solve when
+   it reuses the factorization of assembleCommittedTangent().
 
    <b>Thread safety.</b> The work vectors and the tangent solver are mutable
    members: a driver is used by one thread at a time, also through the pure
@@ -307,8 +309,41 @@ public:
     const gsStepHistory<T> & history() const { return m_ctx.prev; }
     /// Sets the step history; the Load secant predictor is armed iff it is usable. O(n).
     void setHistory(const gsStepHistory<T> & h);
-    /// Clears the step history and disarms the Load secant predictor. O(1).
+    /// Clears the step history, disarms the Load secant predictor and drops the
+    /// first-step predictor, see setFirstStepPredictor(). O(1).
     void resetHistory();
+
+    /**
+       @brief Arms a one-shot direction for the predictor of the next accepted step.
+
+       A predictor that needs the load tangent \f$u_t = K^{-1}\partial R/\partial\lambda\f$
+       of the committed point (gsPathConstraint::predictorNeedsTangent()) cannot
+       work where \f$K\f$ is singular, e.g. on the bifurcation point of a branch
+       switch. While a first-step predictor is armed, the stateful step()
+       replaces that solve by \f$u_t = \Delta U/\Delta\lambda\f$, the secant of the
+       increment (@a DeltaU, @a DeltaL) per unit load, and hands it to the
+       constraint's predict(): the constraint keeps its own sizing (the step
+       length), signing and bookkeeping, and no Jacobian is assembled for the
+       predictor. @a DeltaU is a tangent vector at the committed point
+       (tangentSize() entries) and @a DeltaL must be non-zero and finite; an
+       increment that does not satisfy that fails the step with
+       gsStatus::OtherError, failedOp Constraint.
+
+       A constraint whose predictor needs no tangent, i.e. one that
+       extrapolates the step history (Riks and consistent Crisfield with a
+       valid history), ignores the slot: set the history with setHistory()
+       as well.
+
+       The slot is kept over rejected attempts and retries of the step (each
+       retry predicts again with the halved length, as any predictor does),
+       and cleared by the first accepted step and by resetHistory(). The pure
+       step() overload never reads it. O(n).
+    */
+    void setFirstStepPredictor(const gsVector<T> & DeltaU, T DeltaL);
+    /// Drops the first-step predictor. O(1).
+    void clearFirstStepPredictor() { m_slotArmed = false; }
+    /// Whether a first-step predictor is armed. O(1).
+    bool hasFirstStepPredictor() const { return m_slotArmed; }
 
     /**
        @brief Assembles and factorizes the tangent at the committed point.
@@ -362,7 +397,7 @@ private:
     gsContinuationDriver & operator=(const gsContinuationDriver &);
 
     gsStatus _step(bool clampToEnd, T lambdaEnd);
-    gsStatus _attempt(gsStepContext<T> & ctx, T s, bool useSecant) const;
+    gsStatus _attempt(gsStepContext<T> & ctx, T s, bool useSecant, bool useSlot = false) const;
     gsStatus _fail(gsStepContext<T> & ctx, gsStatus st, gsDriverOp op, const std::string & note) const;
     void _emit(typename gsStepEvent<T>::Kind kind, const gsStepContext<T> & ctx) const;
     bool _evaluate(gsStepContext<T> & ctx, index_t n) const;
@@ -389,6 +424,11 @@ private:
     gsVector<T> m_deltaUsave; ///< scratch of assembleCommittedTangent()
     gsVector<T> m_none; ///< empty vector passed as u_t when the predictor needs none
     bool m_secant, m_secantOK, m_setup;
+    /// First-step predictor, see setFirstStepPredictor(): the direction
+    /// m_slotDU/m_slotDL (u_t of the predictor), armed iff m_slotArmed
+    gsVector<T> m_slotDU;
+    T m_slotDL;
+    bool m_slotArmed;
     std::vector<Observer_t> m_observers;
     PreStep_t m_preStep;
     PostIteration_t m_postIteration;

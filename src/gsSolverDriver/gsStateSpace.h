@@ -45,10 +45,15 @@ template<class T> class gsFunctionalStateSpace;
    5. inverseApplyExact() means that apply(-d, s) directly after apply(d, s)
       restores the working state exactly. Finite differences use that when it
       is true, else export/import. On a non-vector space, differenced
-      Jacobians are chart-biased unless pulled back with chartJacobian().
+      Jacobians are chart-biased unless pulled back with chartJacobian();
+      tangentMap() is the push-forward of chart vectors that matches
+      chartJacobian().
    6. A commit follows the last write-enabled residual evaluation at the
       working state. A gsEvalMode::Probe evaluation never directly precedes
       commit().
+   7. Consumers that compare or measure exported states (the ALM facade,
+      gsAPALM) go through difference(), never through arithmetic on exported
+      vectors.
 
    Ops return false on failure instead of throwing.
 
@@ -74,6 +79,10 @@ public:
     typedef std::function<bool(gsVector<T>&)> Magnitude_t;
     /// Signature of a chart-Jacobian operation, see chartJacobian()
     typedef std::function<bool(const gsVector<T>&, gsSparseMatrix<T>&)> ChartJacobian_t;
+    /// Signature of a difference operation, see difference()
+    typedef std::function<bool(const gsVector<T>&, const gsVector<T>&, gsVector<T>&)> Difference_t;
+    /// Signature of a tangent-map operation, see tangentMap()
+    typedef std::function<bool(const gsVector<T>&, const gsVector<T>&, gsVector<T>&)> TangentMap_t;
 
     virtual ~gsStateSpace() {}
 
@@ -130,6 +139,56 @@ public:
     virtual bool chartJacobian(const gsVector<T>& d, gsSparseMatrix<T>& K) const
     { GISMO_UNUSED(d); GISMO_UNUSED(K); return false; }
 
+    /// Tangent-size difference of two exported states: @a d with
+    /// Ub (+) d = Ua, i.e. apply(d, 1) on a working state equal to @a Ub
+    /// reproduces @a Ua (to round-off; up to the redundancy of the exported
+    /// coordinates, e.g. a quaternion sign). Entries of the export that are
+    /// not tangent unknowns (e.g. constrained dofs) are not represented in @a d.
+    /// The default is the additive rule additiveDifference(): it accepts only
+    /// exported vectors of the tangent size.
+    /// Does not touch the committed or working state.
+    /// @param[in] Ua, Ub exported states (layout of exportWorking())
+    /// @param[out] d increment of tangent size
+    /// @return false (and @a d unchanged) if the space cannot form the difference
+    virtual bool difference(const gsVector<T>& Ua, const gsVector<T>& Ub, gsVector<T>& d) const
+    { return additiveDifference(this->tangentSize(), Ua, Ub, d); }
+
+    /// The difference of \f$\mathbb{R}^n\f$, d = Ua - Ub; false (d unchanged)
+    /// unless both vectors have length @a n. O(n).
+    static bool additiveDifference(index_t n, const gsVector<T>& Ua, const gsVector<T>& Ub, gsVector<T>& d)
+    {
+        if (Ua.size() != n || Ub.size() != n)
+            return false;
+        d = Ua - Ub;
+        return true;
+    }
+
+    /// Push-forward of a chart vector: @a w with
+    /// working (+) (d + e v) = (working (+) d) (+) e w + O(e^2),
+    /// the differential of the retraction at @a d. It matches chartJacobian():
+    /// chartJacobian(d, K) multiplies K from the right by the matrix T(d) of
+    /// tangentMap(d, .). The default is identityTangentMap() (spaces whose
+    /// retraction is additive); a space whose chartJacobian() applies a
+    /// non-identity factor must override tangentMap() consistently.
+    /// @a w may alias @a v. Does not touch the committed or working state.
+    /// @param[in] d chart increment at the working state (tangent size)
+    /// @param[in] v chart vector at the working state (tangent size)
+    /// @param[out] w the vector at working (+) d (tangent size)
+    /// @return false (and @a w unchanged) if the space cannot form it
+    virtual bool tangentMap(const gsVector<T>& d, const gsVector<T>& v, gsVector<T>& w) const
+    { return identityTangentMap(this->tangentSize(), d, v, w); }
+
+    /// The identity of \f$\mathbb{R}^n\f$, w = v; false (w unchanged) unless
+    /// both @a d and @a v have length @a n. O(n).
+    static bool identityTangentMap(index_t n, const gsVector<T>& d, const gsVector<T>& v, gsVector<T>& w)
+    {
+        if (d.size() != n || v.size() != n)
+            return false;
+        if (&w != &v)
+            w = v;
+        return true;
+    }
+
     /// @brief Build a state space from client closures.
     ///
     /// Optional ops that are left empty take the conservative base defaults
@@ -148,10 +207,16 @@ public:
     /// @param[in] magnitude optional
     /// @param[in] inverseApplyExact see inverseApplyExact()
     /// @param[in] chartJacobian optional
+    /// @param[in] difference optional; default is the additive rule on exported
+    /// vectors of the tangent size, see difference()
+    /// @param[in] tangentMap optional; default is the identity on vectors of the
+    /// tangent size (identityTangentMap), see tangentMap()
     static gsFunctionalStateSpace<T> fromOps(index_t n, Apply_t apply, Commit_t commit, Rollback_t rollback,
                                              Export_t exportWorking = Export_t(), Import_t importCommitted = Import_t(),
                                              Magnitude_t magnitude = Magnitude_t(), bool inverseApplyExact = false,
-                                             ChartJacobian_t chartJacobian = ChartJacobian_t());
+                                             ChartJacobian_t chartJacobian = ChartJacobian_t(),
+                                             Difference_t difference = Difference_t(),
+                                             TangentMap_t tangentMap = TangentMap_t());
 };
 
 /**
@@ -162,7 +227,8 @@ public:
    \f$(U + s d) - s d\f$ is not bitwise \f$U\f$, inverseApplyExact() is false;
    the space is copyable, so finite differences take the exact export/import
    route. The chart of \f$\mathbb{R}^n\f$ is the identity, so chartJacobian()
-   leaves the Jacobian unchanged.
+   leaves the Jacobian unchanged. difference() is the inherited additive rule
+   and tangentMap() the inherited identity.
 
    @tparam T coefficient type
 
@@ -237,7 +303,8 @@ private:
    driven by lambdas.
 
    Missing optional ops are bound once, at construction, to the base-class
-   defaults of gsStateSpace (not copyable, no magnitude, no chart pullback);
+   defaults of gsStateSpace (not copyable, no magnitude, no chart pullback,
+   the additive difference and the identity tangent map);
    no member tests a closure for emptiness. See gsStateSpace::fromOps().
 
    @tparam T coefficient type
@@ -255,6 +322,8 @@ public:
     typedef typename gsStateSpace<T>::Import_t        Import_t;
     typedef typename gsStateSpace<T>::Magnitude_t     Magnitude_t;
     typedef typename gsStateSpace<T>::ChartJacobian_t ChartJacobian_t;
+    typedef typename gsStateSpace<T>::Difference_t    Difference_t;
+    typedef typename gsStateSpace<T>::TangentMap_t    TangentMap_t;
 
     /// @brief Constructor; throws (GISMO_ENSURE) if @a n is negative, if
     /// @a apply, @a commit or @a rollback is empty, or if exactly one of
@@ -266,14 +335,21 @@ public:
     /// @param[in] magnitude optional; default is length 0 (no magnitude)
     /// @param[in] inverseApplyExact see gsStateSpace::inverseApplyExact()
     /// @param[in] chartJacobian optional; default is "not available"
+    /// @param[in] difference optional; default is the additive rule on exported
+    /// vectors of the tangent size (gsStateSpace::additiveDifference)
+    /// @param[in] tangentMap optional; default is the identity on vectors of the
+    /// tangent size (gsStateSpace::identityTangentMap)
     gsFunctionalStateSpace(index_t n, Apply_t apply, Commit_t commit, Rollback_t rollback,
                            Export_t exportWorking = Export_t(), Import_t importCommitted = Import_t(),
                            Magnitude_t magnitude = Magnitude_t(), bool inverseApplyExact = false,
-                           ChartJacobian_t chartJacobian = ChartJacobian_t())
+                           ChartJacobian_t chartJacobian = ChartJacobian_t(),
+                           Difference_t difference = Difference_t(),
+                           TangentMap_t tangentMap = TangentMap_t())
     : m_n(n),
       m_apply(apply), m_commit(commit), m_rollback(rollback),
       m_export(exportWorking), m_import(importCommitted),
-      m_magnitude(magnitude), m_chart(chartJacobian),
+      m_magnitude(magnitude), m_chart(chartJacobian), m_difference(difference),
+      m_tangentMap(tangentMap),
       m_copyable(false), m_exactInverse(inverseApplyExact)
     {
         GISMO_ENSURE(n >= 0, "gsFunctionalStateSpace: negative size " << n);
@@ -292,6 +368,18 @@ public:
             m_magnitude = [](gsVector<T>& xhat) { xhat.resize(0); return true; };
         if (!m_chart)
             m_chart = [](const gsVector<T>&, gsSparseMatrix<T>&) { return false; };
+        if (!m_difference)
+        {
+            const index_t nn = m_n;
+            m_difference = [nn](const gsVector<T>& a, const gsVector<T>& b, gsVector<T>& d)
+            { return gsStateSpace<T>::additiveDifference(nn, a, b, d); };
+        }
+        if (!m_tangentMap)
+        {
+            const index_t nn = m_n;
+            m_tangentMap = [nn](const gsVector<T>& d, const gsVector<T>& v, gsVector<T>& w)
+            { return gsStateSpace<T>::identityTangentMap(nn, d, v, w); };
+        }
     }
 
     index_t tangentSize() const { return m_n; }
@@ -304,6 +392,10 @@ public:
     bool magnitude(gsVector<T>& xhat) const { return m_magnitude(xhat); }
     bool inverseApplyExact() const { return m_exactInverse; }
     bool chartJacobian(const gsVector<T>& d, gsSparseMatrix<T>& K) const { return m_chart(d, K); }
+    bool difference(const gsVector<T>& Ua, const gsVector<T>& Ub, gsVector<T>& d) const
+    { return m_difference(Ua, Ub, d); }
+    bool tangentMap(const gsVector<T>& d, const gsVector<T>& v, gsVector<T>& w) const
+    { return m_tangentMap(d, v, w); }
 
 private:
     index_t m_n;
@@ -314,6 +406,8 @@ private:
     Import_t m_import;
     Magnitude_t m_magnitude;
     ChartJacobian_t m_chart;
+    Difference_t m_difference;
+    TangentMap_t m_tangentMap;
     bool m_copyable;
     bool m_exactInverse;
 };
@@ -323,10 +417,11 @@ gsFunctionalStateSpace<T>
 gsStateSpace<T>::fromOps(index_t n, Apply_t apply, Commit_t commit, Rollback_t rollback,
                          Export_t exportWorking, Import_t importCommitted,
                          Magnitude_t magnitude, bool inverseApplyExact,
-                         ChartJacobian_t chartJacobian)
+                         ChartJacobian_t chartJacobian, Difference_t difference,
+                         TangentMap_t tangentMap)
 {
     return gsFunctionalStateSpace<T>(n, apply, commit, rollback, exportWorking, importCommitted,
-                                     magnitude, inverseApplyExact, chartJacobian);
+                                     magnitude, inverseApplyExact, chartJacobian, difference, tangentMap);
 }
 
 } // namespace gismo

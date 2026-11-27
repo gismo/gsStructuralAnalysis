@@ -1984,4 +1984,136 @@ SUITE(gsSolverDriver_test)
             CHECK(!alm.stabilityChange());
         }
     }
+
+    /// The additive default of gsStateSpace::difference, its refusal on exported
+    /// vectors that are not of the tangent size, and the forwarding of a client closure.
+    TEST(StateSpace_difference_defaults)
+    {
+        typedef gsVector<real_t> Vec;
+        {
+            gsVectorStateSpace<real_t> S(3);
+            const Vec a = Vec::Random(3), b = Vec::Random(3);
+            Vec d;
+            CHECK(S.difference(a, b, d));
+            CHECK(d == a - b);
+
+            const Vec sentinel = Vec::Constant(5, 42.0);
+            Vec e = sentinel;
+            CHECK(!S.difference(Vec::Random(4), b, e));
+            CHECK(!S.difference(a, Vec::Random(4), e));
+            CHECK(e == sentinel);
+            CHECK(S.working() == Vec::Zero(3));
+            CHECK(S.committed() == Vec::Zero(3));
+        }
+
+        gsVectorStateSpace<real_t> inner(2);
+        auto apply    = [&inner](const Vec & dU, real_t s) { return inner.apply(dU, s); };
+        auto commit   = [&inner]() { return inner.commit(); };
+        auto rollback = [&inner]() { return inner.rollback(); };
+        auto exportW  = [&inner](Vec & U) { return inner.exportWorking(U); };
+        auto importC  = [&inner](const Vec & U) { return inner.importCommitted(U); };
+        {
+            gsFunctionalStateSpace<real_t> sp = gsStateSpace<real_t>::fromOps(2, apply, commit, rollback, exportW, importC);
+            const Vec a = Vec::Random(2), b = Vec::Random(2);
+            Vec d;
+            CHECK(sp.difference(a, b, d));
+            CHECK(d == a - b);
+
+            const Vec sentinel = Vec::Constant(3, 42.0);
+            Vec e = sentinel;
+            CHECK(!sp.difference(Vec::Random(3), Vec::Random(3), e));
+            CHECK(e == sentinel);
+        }
+        {
+            const Vec marker = Vec::Constant(4, 7.0);
+            gsStateSpace<real_t>::Difference_t diff =
+                [&marker](const Vec &, const Vec &, Vec & d) { d = marker; return true; };
+            gsFunctionalStateSpace<real_t> sp = gsStateSpace<real_t>::fromOps(2, apply, commit, rollback, exportW, importC,
+                                                                              gsStateSpace<real_t>::Magnitude_t(), false,
+                                                                              gsStateSpace<real_t>::ChartJacobian_t(), diff);
+            Vec d;
+            CHECK(sp.difference(Vec::Random(2), Vec::Random(2), d));
+            CHECK(d == marker);
+            Vec e;
+            CHECK(sp.difference(Vec::Random(3), Vec::Random(3), e));
+            CHECK(e == marker);
+        }
+    }
+
+    /// The identity default of gsStateSpace::tangentMap on a vector space (the
+    /// retraction of R^n is additive, so its differential is the identity),
+    /// the same default bound by fromOps when no closure is given (it must
+    /// stay valid on a copy of the returned object, so it may not refer to
+    /// the temporary), and the forwarding of a client closure, which alone
+    /// decides what is refused.
+    TEST(StateSpace_tangentMap_defaults)
+    {
+        typedef gsVector<real_t> Vec;
+        {
+            // identity on vectors of the tangent size, bitwise, also in place
+            gsVectorStateSpace<real_t> S(3);
+            const Vec d = Vec::Random(3), v = Vec::Random(3);
+            Vec w;
+            CHECK(S.tangentMap(d, v, w));
+            CHECK(w == v);
+
+            Vec va = v;
+            CHECK(S.tangentMap(d, va, va));
+            CHECK(va == v);
+
+            // a chart increment or a vector of another length is refused and w is left alone
+            const Vec sentinel = Vec::Constant(5, 42.0);
+            Vec e = sentinel;
+            CHECK(!S.tangentMap(Vec::Random(4), v, e));
+            CHECK(!S.tangentMap(d, Vec::Random(4), e));
+            CHECK(e == sentinel);
+            CHECK(S.working() == Vec::Zero(3));
+            CHECK(S.committed() == Vec::Zero(3));
+        }
+
+        gsVectorStateSpace<real_t> inner(2);
+        auto apply    = [&inner](const Vec & dU, real_t s) { return inner.apply(dU, s); };
+        auto commit   = [&inner]() { return inner.commit(); };
+        auto rollback = [&inner]() { return inner.rollback(); };
+        auto exportW  = [&inner](Vec & U) { return inner.exportWorking(U); };
+        auto importC  = [&inner](const Vec & U) { return inner.importCommitted(U); };
+        {
+            // the default is bound inside fromOps, so it must survive the temporary and its source object
+            std::unique_ptr<gsFunctionalStateSpace<real_t> > cp;
+            {
+                gsFunctionalStateSpace<real_t> sp = gsStateSpace<real_t>::fromOps(2, apply, commit, rollback, exportW, importC);
+                cp.reset(new gsFunctionalStateSpace<real_t>(sp));
+            }
+            const Vec d = Vec::Random(2), v = Vec::Random(2);
+            Vec w;
+            CHECK(cp->tangentMap(d, v, w));
+            CHECK(w == v);
+
+            Vec va = v;
+            CHECK(cp->tangentMap(d, va, va));
+            CHECK(va == v);
+
+            const Vec sentinel = Vec::Constant(3, 42.0);
+            Vec e = sentinel;
+            CHECK(!cp->tangentMap(Vec::Random(3), v, e));
+            CHECK(!cp->tangentMap(d, Vec::Random(3), e));
+            CHECK(e == sentinel);
+        }
+        {
+            // a client closure is called as given, whatever the sizes of its arguments
+            const Vec marker = Vec::Constant(4, 7.0);
+            gsStateSpace<real_t>::TangentMap_t tm =
+                [&marker](const Vec &, const Vec &, Vec & w) { w = marker; return true; };
+            gsFunctionalStateSpace<real_t> sp = gsStateSpace<real_t>::fromOps(2, apply, commit, rollback, exportW, importC,
+                                                                              gsStateSpace<real_t>::Magnitude_t(), false,
+                                                                              gsStateSpace<real_t>::ChartJacobian_t(),
+                                                                              gsStateSpace<real_t>::Difference_t(), tm);
+            Vec w;
+            CHECK(sp.tangentMap(Vec::Random(2), Vec::Random(2), w));
+            CHECK(w == marker);
+            Vec e;
+            CHECK(sp.tangentMap(Vec::Random(3), Vec::Random(3), e));
+            CHECK(e == marker);
+        }
+    }
 }

@@ -98,9 +98,18 @@ private:
   void _initStart(const gsVector<T> & Ustart, const T & Lstart, const T & dL);
   void _initStart(const std::vector<gsVector<T>> & Ustart, const std::vector<T> & Lstart, const std::vector<T> & dLs);
 
+  /// Arc length between the solutions (Ua, La) and (Ub, Lb) in the metric of the ALM's path constraint,
+  /// through the state-space difference of the exported vectors (gsALMBase::solutionDifference)
+  T _distance(const gsVector<T> & Ua, T La, const gsVector<T> & Ub, T Lb) const;
+
 public:
   /**
    * @brief      Initializes the method
+   *
+   * The start point is \f$\lambda=0\f$ with \f$U\f$ the present exported state
+   * of the ALM, gsALMBase::solutionU() (zero for a freshly initialised
+   * vector-valued ALM; the reference configuration of a rod after the ALM's
+   * initialize()).
    */
   virtual void initialize();
 
@@ -417,13 +426,22 @@ protected:
 
   void _finalize();
 
+  /// Reads the new branches off the \a solutions of an initiation job at a bifurcation. The layout is
+  /// [U*, kick, kick] after a legacy switch, and [U*, prev_d, start_d, prev_-d, start_-d] after a normal-form
+  /// switch, with a side that is not followed given as two empty vectors. \a starts receives the pairs
+  /// (previous, start) of the branches that start, in this order (the half of "BranchSwitchDirection" first).
+  /// Without the option "FollowAllBranches" only the first pair is kept. Errors on any other size.
+  void _newBranches(const std::vector<solution_t> & solutions, std::vector<std::pair<solution_t,solution_t> > & starts) const;
+
 protected:
 
   std::vector<std::vector<solution_t>>  m_solutions;
   std::vector<std::vector<T>>           m_times;
   std::vector<std::vector<index_t>>     m_levels;
 
-  std::queue<std::tuple<solution_t,T,bool>> m_starts; // solution, step length, true if start was a bifurcation
+  // start solution, step length, true if the start was a bifurcation, previous solution (the start itself for
+  // initial and legacy starts; the bifurcation point for a start on a normal-form branch)
+  std::queue<std::tuple<solution_t,T,bool,solution_t>> m_starts;
 
   std::vector<std::vector<std::vector<solution_t * > > >  m_lvlSolutions;
   std::vector<std::vector<std::vector<T * > > >           m_lvlTimes;
@@ -440,6 +458,7 @@ protected:
   bool m_singularPoint;
   T m_branchLengthMult;
   T m_bifLengthMult;
+  bool m_followAllBranches;
 
   index_t m_maxIterations;
 

@@ -99,6 +99,12 @@ void gsAPALMData<T,solution_t>::init()
 template <class T, class solution_t >
 void gsAPALMData<T,solution_t>::addStartPoint(const T & time, const solution_t & solution, bool priority)
 {
+  this->addStartPoint(time,solution,solution,priority);
+}
+
+template <class T, class solution_t >
+void gsAPALMData<T,solution_t>::addStartPoint(const T & time, const solution_t & solution, const solution_t & previous, bool priority)
+{
   GISMO_ASSERT(m_t.size()==m_xi.size(),"Sizes must be the same!");
   GISMO_ASSERT(m_t.size()==0,"Start point can only be added in a new branch");
   this->_applyOptions();
@@ -110,7 +116,7 @@ void gsAPALMData<T,solution_t>::addStartPoint(const T & time, const solution_t &
   m_solutions.insert({xi,sol});
   m_levels.insert({xi,0});
 
-  auto prev = std::make_shared<solution_t>(*(m_solutions[xi]).get());
+  auto prev = std::make_shared<solution_t>(previous);
   m_prevs  .insert({xi,prev});
 
   // same start and end coordinate, will be recognized by the pop function
@@ -177,6 +183,12 @@ void gsAPALMData<T,solution_t>::appendData(const T & time, const solution_t & so
 template <class T, class solution_t >
 void gsAPALMData<T,solution_t>::setData(const std::vector<T> & times,const  std::vector<solution_t> & solutions)
 {
+  this->setData(times,solutions,solutions.at(0));
+}
+
+template <class T, class solution_t >
+void gsAPALMData<T,solution_t>::setData(const std::vector<T> & times,const  std::vector<solution_t> & solutions, const solution_t & previous0)
+{
   // Initialize the knot vectors
   m_t = gsKnotVector<T>(times);
   m_xi = m_t;
@@ -185,7 +197,7 @@ void gsAPALMData<T,solution_t>::setData(const std::vector<T> & times,const  std:
   auto sol0 = std::make_shared<solution_t>(solutions.at(0));
   m_solutions.insert({m_xi.at(0),sol0});
   m_levels.insert({m_xi.at(0),0});
-  auto prev0 = std::make_shared<solution_t>(*(m_solutions[m_xi.at(0)]).get());
+  auto prev0 = std::make_shared<solution_t>(previous0);
   m_prevs  .insert({m_xi.at(0),prev0});
   for (size_t k=1; k!=m_xi.size(); ++k)
   {

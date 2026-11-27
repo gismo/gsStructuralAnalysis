@@ -70,6 +70,7 @@ void gsAPALM<T>::_defaultOptions()
   m_options.addSwitch("SingularPoint","Enable singular point detection",false);
   m_options.addReal("BranchLengthMultiplier","Multiplier for the length of branches after bifurcation",1);
   m_options.addReal("BifLengthMultiplier","Multiplier for the length of the first interval after detection of a bifurcation point",0.1);
+  m_options.addSwitch("FollowAllBranches","After a bifurcation, follow every half of the new branch that was found (pitchfork: both signs of the amplitude; transcritical: both directions along the crossing branch); false: only one, the half selected by the ALM option BranchSwitchDirection when its first step succeeded",true);
 }
 
 template <class T>
@@ -81,6 +82,7 @@ void gsAPALM<T>::_getOptions()
   m_singularPoint = m_options.getSwitch("SingularPoint");
   m_branchLengthMult = m_options.getReal("BranchLengthMultiplier");
   m_bifLengthMult = m_options.getReal("BifLengthMultiplier");
+  m_followAllBranches = m_options.getSwitch("FollowAllBranches");
 }
 
 template <class T>
@@ -92,11 +94,19 @@ void gsAPALM<T>::initialize()
   if (m_starts.size()==0)
   {
     T L0;
-    gsVector<T> U0(m_ALM->numDofs());
-    U0.setZero();
+    gsVector<T> U0 = m_ALM->solutionU();
     L0 = 0.0;
     this->_initStart(U0,L0,m_ALM->getLength());
   }
+}
+
+template <class T>
+T gsAPALM<T>::_distance(const gsVector<T> & Ua, T La, const gsVector<T> & Ub, T Lb) const
+{
+  gsVector<T> d;
+  const bool ok = m_ALM->solutionDifference(Ua, Ub, d);
+  GISMO_ENSURE(ok, "gsAPALM: the state space cannot form the difference of two solutions");
+  return m_ALM->distance(d, La - Lb);
 }
 
 template <class T>
@@ -116,7 +126,7 @@ void gsAPALM<T>::_initStart(const std::vector<gsVector<T>> & Ustarts, const std:
   GISMO_ASSERT(Ustarts.size()==dLs.size(),"Size mismatch in start solutions");
 
   for (size_t k=0; k!=Ustarts.size(); k++)
-    m_starts.push(std::make_tuple(std::make_pair(Ustarts[k],Lstarts[k]),dLs[k],false));
+    m_starts.push(std::make_tuple(std::make_pair(Ustarts[k],Lstarts[k]),dLs[k],false,std::make_pair(Ustarts[k],Lstarts[k])));
 }
 
 template <class T>
@@ -144,10 +154,16 @@ void gsAPALM<T>::serialSolve(index_t Nsteps)
     times.clear();
     levels.clear();
     // Initialize solutions
-    U0 = Uold = Uprev = std::get<0>(m_starts.front()).first;
-    L0 = Lold = Lprev = std::get<0>(m_starts.front()).second;
+    U0 = Uold = std::get<0>(m_starts.front()).first;
+    L0 = Lold = std::get<0>(m_starts.front()).second;
+    Uprev = std::get<3>(m_starts.front()).first;
+    Lprev = std::get<3>(m_starts.front()).second;
     dL = dL0  = std::get<1>(m_starts.front());
     bisected  = std::get<2>(m_starts.front());
+    // A start with a previous point of its own (a normal-form branch starts from
+    // its first point, with the bifurcation point as previous) steps with the
+    // secant history start - previous
+    const bool ownPrevious = bisected && (Lprev!=L0 || Uprev.rows()!=U0.rows() || (Uprev-U0).norm()>0);
     m_starts.pop();
     T s = 0;
 
@@ -190,7 +206,12 @@ void gsAPALM<T>::serialSolve(index_t Nsteps)
 
       // Store new branch as start point
       if (finished)
-        m_starts.push(std::make_tuple(tmpSolutions[1],dL0*m_branchLengthMult,true));
+      {
+        std::vector<std::pair<solution_t,solution_t> > newStarts;
+        this->_newBranches(tmpSolutions,newStarts);
+        for (size_t b=0; b!=newStarts.size(); ++b)
+          m_starts.push(std::make_tuple(newStarts[b].second,dL0*m_branchLengthMult,true,newStarts[b].first));
+      }
 
       dL = dL0; // set the length to the length that we want after the first iteration
 
@@ -200,7 +221,10 @@ void gsAPALM<T>::serialSolve(index_t Nsteps)
 
     // Store data of the branch
     gsAPALMData<T,solution_t> data = m_dataEmpty; // create new data set
-    data.setData(times,solutions); // initialize the dataset with the newly computed data
+    if (ownPrevious)
+      data.setData(times,solutions,solution_t(U0,L0)); // the first point steps from the start of the branch, which is not stored
+    else
+      data.setData(times,solutions); // initialize the dataset with the newly computed data
     data.init(); // initialize the dataset
     m_data.add(data); // add the dataset to the tree
 
@@ -481,6 +505,10 @@ void gsAPALM<T>::_finalize()
   m_solutions.resize(nBranches);
   m_times.resize(nBranches);
   m_levels.resize(nBranches);
+  // The level views point into m_solutions and m_times, which are reassigned
+  // below, so views of an earlier call must not survive
+  m_lvlSolutions.clear();
+  m_lvlTimes.clear();
   m_lvlSolutions.resize(nBranches);
   m_lvlTimes.resize(nBranches);
   for (index_t b=0; b!=nBranches; b++)
@@ -490,13 +518,17 @@ void gsAPALM<T>::_finalize()
     m_solutions.at(b) = solutions;
     m_levels.at(b)    = levels;
 
-    index_t maxLevel = m_data.branch(b).maxLevel();
-    m_lvlSolutions[b].resize(maxLevel+1);
-    m_lvlTimes[b].resize(maxLevel+1);
-    for (size_t k=0; k!=m_solutions.size(); k++)
+    // The buckets are sized by the stored levels and not by MaxLevel alone:
+    // the interval after every initiation step is queued on level 1, also
+    // when MaxLevel = 0
+    index_t nLevels = static_cast<index_t>(m_data.branch(b).maxLevel()) + 1;
+    for (size_t k=0; k!=m_levels[b].size(); k++)
+      nLevels = std::max(nLevels, m_levels[b][k] + 1);
+    m_lvlSolutions[b].resize(nLevels);
+    m_lvlTimes[b].resize(nLevels);
+    for (size_t k=0; k!=m_solutions[b].size(); k++)
     {
-      GISMO_ASSERT(m_lvlSolutions[b].size() > (size_t)m_levels[b][k],"level mismatch, maxLevel = " << maxLevel << "level = "<<m_levels[b][k]);
-      GISMO_ASSERT(m_lvlTimes[b].size() > (size_t)m_levels[b][k],"level mismatch, maxLevel = " << maxLevel << "level = "<<m_levels[b][k]);
+      GISMO_ASSERT(m_levels[b][k] >= 0 && m_levels[b][k] < nLevels,"level mismatch, nLevels = " << nLevels << ", level = "<<m_levels[b][k]);
       m_lvlSolutions[b][m_levels[b][k]].push_back(&(m_solutions[b][k]));
       m_lvlTimes[b][m_levels[b][k]].push_back(&(m_times[b][k]));
     }
@@ -553,11 +585,12 @@ gsAPALM<T>::_solve_impl(index_t Nsteps)
       U0 = std::get<0>(m_starts.front()).first;
       L0 = std::get<0>(m_starts.front()).second;
       dL = std::get<1>(m_starts.front());
+      const solution_t startPrev = std::get<3>(m_starts.front());
       m_starts.pop();
 
       gsAPALMData<T,solution_t> data = m_dataEmpty;
       branch = m_data.add(data);
-      m_data.branch(branch).addStartPoint(T(0),std::make_pair(U0,L0));
+      m_data.branch(branch).addStartPoint(T(0),std::make_pair(U0,L0),startPrev);
       m_data.branch(branch).setLength(dL); // sets the default length that is used when started from a Point
     }
 
@@ -653,14 +686,18 @@ gsAPALM<T>::_solve_impl(index_t Nsteps)
           }
           else
           {
-            GISMO_ASSERT(solutions.size()==2,"There must be two solutions!");
-            gsAPALMData<T,solution_t> data = m_dataEmpty;
-            branch = m_data.add(data);
-            K.push_back(1);
-            m_data.branch(branch).addStartPoint(T(0),solutions[1],true);
-            // Sets the default length that is used when started from a Point.
-            // After bifurcation, it's the original one times the branch length multiplier times the bifurcation length multiplier
-            m_data.branch(branch).setLength(m_ALM->getLength()*m_branchLengthMult*m_bifLengthMult);
+            std::vector<std::pair<solution_t,solution_t> > newStarts;
+            this->_newBranches(solutions,newStarts);
+            for (size_t b=0; b!=newStarts.size(); ++b)
+            {
+              gsAPALMData<T,solution_t> data = m_dataEmpty;
+              const index_t newBranch = m_data.add(data);
+              K.push_back(1);
+              m_data.branch(newBranch).addStartPoint(T(0),newStarts[b].second,newStarts[b].first,true);
+              // Sets the default length that is used when started from a Point.
+              // After bifurcation, it's the original one times the branch length multiplier times the bifurcation length multiplier
+              m_data.branch(newBranch).setLength(m_ALM->getLength()*m_branchLengthMult*m_bifLengthMult);
+            }
           }
         }
       }
@@ -841,11 +878,12 @@ gsAPALM<T>::_solve_impl(index_t Nsteps)
     U0 = std::get<0>(m_starts.front()).first;
     L0 = std::get<0>(m_starts.front()).second;
     dL = std::get<1>(m_starts.front());
+    const solution_t startPrev = std::get<3>(m_starts.front());
     m_starts.pop();
 
     gsAPALMData<T,solution_t> data = m_dataEmpty;
     branch = m_data.add(data);
-    m_data.branch(branch).addStartPoint(T(0),std::make_pair(U0,L0));
+    m_data.branch(branch).addStartPoint(T(0),std::make_pair(U0,L0),startPrev);
     m_data.branch(branch).setLength(dL); // sets the default length that is used when started from a Point
   }
 
@@ -891,14 +929,18 @@ gsAPALM<T>::_solve_impl(index_t Nsteps)
         }
         else
         {
-          GISMO_ASSERT(solutions.size()==2,"There must be two solutions!");
-          gsAPALMData<T,solution_t> data = m_dataEmpty;
-          branch = m_data.add(data);
-          K.push_back(1);
-          m_data.branch(branch).addStartPoint(T(0),solutions[1],true); // use the second solution that is given in solutions
-          // Sets the default length that is used when started from a Point.
-          // After bifurcation, it's the original one times the branch length multiplier times the bifurcation length multiplier
-          m_data.branch(branch).setLength(m_ALM->getLength()*m_branchLengthMult*m_bifLengthMult);
+          std::vector<std::pair<solution_t,solution_t> > newStarts;
+          this->_newBranches(solutions,newStarts);
+          for (size_t b=0; b!=newStarts.size(); ++b)
+          {
+            gsAPALMData<T,solution_t> data = m_dataEmpty;
+            const index_t newBranch = m_data.add(data);
+            K.push_back(1);
+            m_data.branch(newBranch).addStartPoint(T(0),newStarts[b].second,newStarts[b].first,true);
+            // Sets the default length that is used when started from a Point.
+            // After bifurcation, it's the original one times the branch length multiplier times the bifurcation length multiplier
+            m_data.branch(newBranch).setLength(m_ALM->getLength()*m_branchLengthMult*m_bifLengthMult);
+          }
         }
       }
     }
@@ -942,8 +984,6 @@ void gsAPALM<T>::_initiation( const std::tuple<index_t, T     , solution_t, solu
   index_t ID;
   T tstart = startTime;
   T dL, dL0;
-  gsVector<T> DeltaU;
-  T DeltaL;
 
   T Lprev, Lold;
   gsMatrix<T> Uprev, Uold;
@@ -994,19 +1034,112 @@ void gsAPALM<T>::_initiation( const std::tuple<index_t, T     , solution_t, solu
     }
   }
 
-  DeltaU = m_ALM->solutionU() - Uold;
-  DeltaL = m_ALM->solutionL() - Lold;
-  distance = m_ALM->distance(DeltaU,DeltaL);
+  distance = this->_distance(m_ALM->solutionU(), m_ALM->solutionL(), Uold, Lold);
   solutions.push_back(std::make_pair(m_ALM->solutionU(),m_ALM->solutionL()));
 
   this->serialStepOutput(solutions[0],tstart,ID);
 
+  /*
+    Layout of solutions at a bifurcation. solutions[0] is the bifurcation
+    point U*, which the main process appends to the fundamental branch as its
+    last point (the fundamental branch is not continued past U*). The new
+    branches follow, as (previous, start) pairs:
+      [U*, kick, kick]                                   legacy switch: the kick
+                                                         is its own previous point;
+      [U*, prev_d, start_d, prev_-d, start_-d]           normal-form switch: each
+                                                         side that took a step off
+                                                         the fundamental branch has
+                                                         the bifurcation point as
+                                                         previous and its first
+                                                         point as start; a side
+                                                         that did not is two empty
+                                                         vectors.
+    d is the half of the option BranchSwitchDirection of the ALM.
+  */
   if (bifurcation)
   {
+    const gsVector<T> Ustar = m_ALM->solutionU();
+    const T           Lstar = m_ALM->solutionL();
+    const T           Lsw   = m_ALM->getLength();
     m_ALM->switchBranch();
-    // add the extra point after bifurcation to the export
-    solutions.push_back(std::make_pair(m_ALM->solutionU(),m_ALM->solutionL()));
+    // A normal-form switch leaves the bifurcation point committed and a seed in
+    // the step history, which the next job (it restarts the ALM from a stored
+    // point) would drop. One step along the seed of each half of the new branch
+    // gives a converged point on it to start from; a half whose step fails or
+    // returns to the fundamental branch is left out.
+    const bool nf = m_ALM->branchSwitchPending();
+    solution_t firstPoint[2];
+    bool       found[2] = {false,false};
+    if (nf)
+    {
+      const index_t d = m_ALM->branchSwitchSide();
+      for (index_t i = 0; i != 2; ++i)
+      {
+        const index_t side = (i==0) ? d : -d;
+        if (i==1)
+        {
+          // both halves start with the length of the switch
+          m_ALM->setLength(Lsw);
+          if (!m_ALM->switchBranchSide(side))
+          {
+            gsMPIInfo(m_rank)<<"Warning: the seed of the branch side "<<side<<" cannot be formed; the side is not followed.\n";
+            continue;
+          }
+        }
+        const gsStatus status = m_ALM->step();
+        if (status==gsStatus::Success && m_ALM->branchSwitchCheck()==1)
+        {
+          firstPoint[i] = std::make_pair(m_ALM->solutionU(),m_ALM->solutionL());
+          found[i] = true;
+        }
+        else
+          gsMPIInfo(m_rank)<<"Warning: the first step along the branch side "<<side<<" failed or returned to the fundamental branch; the side is not followed.\n";
+      }
+      m_ALM->setLength(Lsw);
+    }
+
+    if (nf && (found[0] || found[1]))
+    {
+      for (index_t i = 0; i != 2; ++i)
+      {
+        solutions.push_back(found[i] ? std::make_pair(Ustar,Lstar) : std::make_pair(gsVector<T>(),T(0)));
+        solutions.push_back(found[i] ? firstPoint[i]                : std::make_pair(gsVector<T>(),T(0)));
+      }
+    }
+    else
+    {
+      if (nf)
+      {
+        gsMPIInfo(m_rank)<<"Warning: no side of the new branch left the fundamental branch; the legacy switch is used.\n";
+        // setSolution ends the located point, so that the switch is the legacy one
+        m_ALM->setSolution(Ustar,Lstar);
+        m_ALM->switchBranch();
+      }
+      // the legacy start is its own previous point
+      solutions.push_back(std::make_pair(m_ALM->solutionU(),m_ALM->solutionL()));
+      solutions.push_back(std::make_pair(m_ALM->solutionU(),m_ALM->solutionL()));
+    }
   }
+}
+
+template <class T>
+void gsAPALM<T>::_newBranches(const std::vector<solution_t> & solutions, std::vector<std::pair<solution_t,solution_t> > & starts) const
+{
+  starts.clear();
+  if (solutions.size()==3)
+    starts.push_back(std::make_pair(solutions[1],solutions[2]));
+  else if (solutions.size()==5)
+  {
+    for (size_t k=0; k!=2; ++k)
+      if (solutions[2+2*k].first.size()!=0)
+        starts.push_back(std::make_pair(solutions[1+2*k],solutions[2+2*k]));
+  }
+  else
+    GISMO_ERROR("gsAPALM: an initiation at a bifurcation returns three or five solutions, but solutions.size() = "<<solutions.size());
+
+  GISMO_ENSURE(!starts.empty(),"gsAPALM: no new branch at a bifurcation");
+  if (!m_followAllBranches && starts.size()>1)
+    starts.resize(1);
 }
 
 // NOTE: This does not make new branches!
@@ -1025,8 +1158,6 @@ void gsAPALM<T>::_correction( const std::tuple<index_t, T     , solution_t, solu
   T tstart = 0;
   T tend = 0;
   T dL, dL0;
-  gsVector<T> DeltaU;
-  T DeltaL;
   index_t Nintervals = m_subIntervals;
   bool bisected = false;
   T dL_rem = 0;
@@ -1083,10 +1214,7 @@ void gsAPALM<T>::_correction( const std::tuple<index_t, T     , solution_t, solu
 
     std::pair<gsVector<T>,T> pair = std::make_pair(m_ALM->solutionU(),m_ALM->solutionL());
     stepSolutions.at(k) = pair;
-    DeltaU = m_ALM->solutionU() - Uold;
-    DeltaL = m_ALM->solutionL() - Lold;
-
-    distances.at(k) = m_ALM->distance(DeltaU,DeltaL);
+    distances.at(k) = this->_distance(m_ALM->solutionU(), m_ALM->solutionL(), Uold, Lold);
 
     s += distances.at(k);
     time += distances.at(k);
@@ -1123,17 +1251,9 @@ void gsAPALM<T>::_correction( const std::tuple<index_t, T     , solution_t, solu
   GISMO_ASSERT((dataReference.first.normalized()).dot(m_ALM->solutionU().normalized())>-0.8,
                 "Reference is almost in the opposite direction of the solution. Are branches mirrored? result:" << (reference.first.normalized()).dot(m_ALM->solutionU().normalized()));
 
-  DeltaU = dataReference.first - m_ALM->solutionU();
-  DeltaL = dataReference.second - m_ALM->solutionL();
-  distances.back() = m_ALM->distance(DeltaU,DeltaL);
-
-  DeltaU = dataReference.first - Uori;
-  DeltaL = dataReference.second - Lori;
-  upperDistance = m_ALM->distance(DeltaU,DeltaL);
-
-  DeltaU = stepSolutions.back().first - Uori;
-  DeltaL = stepSolutions.back().second - Lori;
-  lowerDistance = m_ALM->distance(DeltaU,DeltaL);
+  distances.back() = this->_distance(dataReference.first, dataReference.second, m_ALM->solutionU(), m_ALM->solutionL());
+  upperDistance = this->_distance(dataReference.first, dataReference.second, Uori, Lori);
+  lowerDistance = this->_distance(stepSolutions.back().first, stepSolutions.back().second, Uori, Lori);
 
   std::vector<solution_t> stepSolutionsExport(Nintervals+2);
   std::vector<T> stepTimesExport(Nintervals+2);

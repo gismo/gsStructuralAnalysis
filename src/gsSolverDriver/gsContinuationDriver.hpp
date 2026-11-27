@@ -20,7 +20,7 @@ namespace gismo
 
 template<class T>
 gsContinuationDriver<T>::gsContinuationDriver(gsContinuationProblem<T> & P, gsStateSpace<T> & S)
-: m_P(&P), m_S(&S), m_Kstamp(0), m_committedK(0), m_secant(false), m_secantOK(false), m_setup(false)
+: m_P(&P), m_S(&S), m_Kstamp(0), m_committedK(0), m_secant(false), m_secantOK(false), m_setup(false), m_slotDL(0), m_slotArmed(false)
 { }
 
 template<class T>
@@ -109,6 +109,15 @@ void gsContinuationDriver<T>::resetHistory()
     m_ctx.prev.reset();
     m_secantOK = false;
     m_committedK = 0;
+    m_slotArmed = false;
+}
+
+template<class T>
+void gsContinuationDriver<T>::setFirstStepPredictor(const gsVector<T> & DeltaU, T DeltaL)
+{
+    m_slotDU    = DeltaU;
+    m_slotDL    = DeltaL;
+    m_slotArmed = true;
 }
 
 template<class T>
@@ -189,7 +198,7 @@ gsDriverOp gsContinuationDriver<T>::_tangent(gsStepContext<T> & ctx, T lambdaK) 
 }
 
 template<class T>
-gsStatus gsContinuationDriver<T>::_attempt(gsStepContext<T> & ctx, T s, bool useSecant) const
+gsStatus gsContinuationDriver<T>::_attempt(gsStepContext<T> & ctx, T s, bool useSecant, bool useSlot) const
 {
     const index_t n = m_S->tangentSize();
 
@@ -222,11 +231,19 @@ gsStatus gsContinuationDriver<T>::_attempt(gsStepContext<T> & ctx, T s, bool use
 
     // Predictor. The Load secant direction is the previous increment per unit
     // load; otherwise u_t = K^{-1} dR/dlambda at the committed state when the
-    // constraint needs it.
+    // constraint needs it, or the secant of the first-step predictor when one
+    // is armed (K is then not assembled: it may be singular at the point).
     const gsVector<T> * dUt = &m_none;
     if (useSecant)
     {
         m_dUt = ctx.prev.DeltaU / ctx.prev.stepSize;
+        dUt = &m_dUt;
+    }
+    else if (useSlot && m_constraint->predictorNeedsTangent(ctx))
+    {
+        if (m_slotDU.size() != n || m_slotDL == T(0) || _notFinite(m_slotDL) || _notFinite(m_slotDU.squaredNorm()))
+            return _fail(ctx, gsStatus::OtherError, gsDriverOp::Constraint, "first-step predictor is not usable");
+        m_dUt = m_slotDU / m_slotDL;
         dUt = &m_dUt;
     }
     else if (m_constraint->predictorNeedsTangent(ctx))
@@ -365,11 +382,12 @@ gsStatus gsContinuationDriver<T>::_step(bool clampToEnd, T lambdaEnd)
             return gsStatus::NotConverged;
         }
 
-        const gsStatus st = _attempt(m_ctx, s, trySecant);
+        const gsStatus st = _attempt(m_ctx, s, trySecant, m_slotArmed);
         if (st == gsStatus::Success)
         {
             m_controller.accepted(m_ctx.prev.iterations);
             m_secantOK = true;
+            m_slotArmed = false;
             return st;
         }
         if (st == gsStatus::OtherError)

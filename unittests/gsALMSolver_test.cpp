@@ -12,6 +12,20 @@
       gated.
     * Negative controls: load control cannot pass the limit point; Riks,
       Crisfield and consistent Crisfield do.
+    * State-space A/B check: the truss on a plain vector space and the same
+      truss behind a space whose exported vector carries a state-dependent
+      marker (steps, restart, solutionDifference, branch switch, serial
+      gsAPALM) give bitwise equal results.
+    * Singular points: with the legacy values of its four options the
+      extended system reproduces a test-local block-elimination iteration
+      bitwise; at the defaults it locates the limit point of the truss in
+      three rows; the failure options and the divergence guard keep the
+      documented state and status.
+    * Branch switching on toy pitchfork and transcritical problems: the
+      normal-form switch on both halves of the new branch, the fold
+      classification and the off-branch point, and gsAPALM splitting a
+      bifurcation into the halves of the new branch, including the legacy
+      layout and the previous point of a new branch.
 
     Setting the environment variable GSSA_STAGE0_PRINT prints all reference
     arrays as C++ initialisers for gsStage0TrussReferences.h (through gsInfo)
@@ -29,15 +43,22 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cmath>
+#include <cstring>
+#include <iomanip>
 #include <limits>
 #include <algorithm>
+#include <memory>
+#include <sstream>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #include <gsStructuralAnalysis/src/gsALMSolvers/gsALMLoadControl.h>
 #include <gsStructuralAnalysis/src/gsALMSolvers/gsALMRiks.h>
 #include <gsStructuralAnalysis/src/gsALMSolvers/gsALMCrisfield.h>
 #include <gsStructuralAnalysis/src/gsALMSolvers/gsALMConsistentCrisfield.h>
+#include <gsStructuralAnalysis/src/gsALMSolvers/gsAPALMData.h>
+#include <gsStructuralAnalysis/src/gsALMSolvers/gsAPALM.h>
 #include "gsStage0Truss.h"
 #include "gsStage0TrussReferences.h"
 
@@ -2025,5 +2046,1457 @@ SUITE(gsALMSolver_test)
     {
         UNITTEST_TIME_CONSTRAINT(1000);
         facadeCrisfieldSimplifiedRoot<FacadeCris>();
+    }
+
+    // ------------------------------------------------------------------
+    // State spaces whose exported vector is not the plain state.
+    // ------------------------------------------------------------------
+
+    /// The marker of the augmented export: a nonlinear function of the state, so
+    /// that an affine combination (1-t) Ua + t Ub of two exported vectors, whose
+    /// marker entry is the same combination of the markers, differs from the
+    /// marker of the combined state by t(1-t)(a0-b0)(a1-b1)
+    static real_t augMarker(const gsVector<real_t> & u)
+    {
+        return real_t(7) + u(0)*u(1);
+    }
+
+    /// The exported vector [u; augMarker(u)] of the state u
+    static gsVector<real_t> augExport(const gsVector<real_t> & u)
+    {
+        gsVector<real_t> U(3);
+        U.head(2) = u;
+        U(2) = augMarker(u);
+        return U;
+    }
+
+    /// True iff U has the layout of an exported vector: size 3 and a marker
+    /// that is exactly the one of its head
+    static bool augValid(const gsVector<real_t> & U)
+    {
+        return U.size() == 3 && U(2) == augMarker(U.head(2));
+    }
+
+    /// The state space of a plain vector space \a in with an augmented export
+    /// [u; augMarker(u)]: state operations are forwarded, and import and
+    /// difference accept only vectors with a consistent marker. The space is not
+    /// vector-like, so a facade that does arithmetic on exported vectors is caught
+    /// by the validation instead of passing silently.
+    static gsFunctionalStateSpace<real_t> augSpace(gsVectorStateSpace<real_t> & in)
+    {
+        typedef gsVector<real_t> Vec;
+        return gsStateSpace<real_t>::fromOps(2,
+            [&in](const Vec & d, real_t s) { return in.apply(d, s); },
+            [&in]() { return in.commit(); },
+            [&in]() { return in.rollback(); },
+            [&in](Vec & U) { Vec u; in.exportWorking(u); U = augExport(u); return true; },
+            [&in](const Vec & U)
+            {
+                if (!augValid(U)) return false;
+                const Vec h = U.head(2);
+                return in.importCommitted(h);
+            },
+            [&in](Vec & x) { return in.magnitude(x); },
+            false,
+            [](const Vec &, gsSparseMatrix<real_t> &) { return true; },
+            [](const Vec & a, const Vec & b, Vec & d)
+            {
+                if (!augValid(a) || !augValid(b)) return false;
+                d = a.head(2) - b.head(2);
+                return true;
+            });
+    }
+
+    /// Two trusses with the same solver S: A on a plain vector space, B behind
+    /// the augmented space. Both get the same options (fixed arc length 0.1,
+    /// TolF = TolU = T1_tol) and are initialized.
+    template<class S>
+    struct AugPair
+    {
+        FacadeTrussRig rigA, rigB;
+        gsFunctionalStateSpace<real_t> augB;
+        S A, B;
+
+        AugPair()
+        : rigA(), rigB(), augB(augSpace(rigB.space)), A(rigA.P, rigA.space), B(rigB.P, augB)
+        {
+            gsALMBase<real_t> * both[2] = { &A, &B };
+            for (index_t i = 0; i < 2; ++i)
+            {
+                gsOptionList opts = both[i]->options();
+                opts.setReal("Length", 0.1);
+                opts.setSwitch("AdaptiveLength", false);
+                opts.setReal("TolF", T1_tol);
+                opts.setReal("TolU", T1_tol);
+                both[i]->setOptions(opts);
+                both[i]->initialize();
+            }
+        }
+    };
+
+    /// B's state is the state of A bitwise, B's exported vector is a valid
+    /// augmented one, and load factor and iteration count agree exactly
+    static bool augSame(const gsALMBase<real_t> & A, const gsALMBase<real_t> & B)
+    {
+        const gsVector<real_t> ua = A.solutionU();
+        const gsVector<real_t> ub = B.solutionU();
+        return ua.size() == 2 && augValid(ub)
+            && ua(0) == ub(0) && ua(1) == ub(1)
+            && A.solutionL() == B.solutionL()
+            && A.numIterations() == B.numIterations();
+    }
+
+    /// Four ALM steps agree between the plain and the augmented space: same
+    /// status, same state, load factor and iteration count, after every step
+    template<class S>
+    void augSteps()
+    {
+        AugPair<S> p;
+        CHECK(augSame(p.A, p.B));
+        for (index_t k = 0; k < 4; ++k)
+        {
+            const gsStatus sa = p.A.step();
+            const gsStatus sb = p.B.step();
+            CHECK(sa == gsStatus::Success);
+            CHECK(sa == sb);
+            CHECK(augSame(p.A, p.B));
+        }
+    }
+
+    /// Restarting from a point and its predecessor (setSolution, setPrevious,
+    /// setLength) and from an initial guess (setInitialGuess) gives the same
+    /// continuation on both spaces
+    template<class S>
+    void augRestartAndGuess()
+    {
+        AugPair<S> p;
+        for (index_t k = 0; k < 3; ++k) { p.A.step(); p.B.step(); }
+        const gsVector<real_t> Us[2] = { p.A.solutionU(), p.B.solutionU() };
+        const real_t L = p.A.solutionL();
+
+        // the previous point is the one after the first step of a fresh pair
+        gsVector<real_t> Uprev[2];
+        real_t Lprev = 0;
+        {
+            AugPair<S> q;
+            q.A.step(); q.B.step();
+            Uprev[0] = q.A.solutionU(); Uprev[1] = q.B.solutionU(); Lprev = q.A.solutionL();
+        }
+        CHECK(augValid(Uprev[1]));
+
+        gsALMBase<real_t> * both[2] = { &p.A, &p.B };
+        for (index_t i = 0; i < 2; ++i)
+        {
+            both[i]->setLength(0.05);
+            both[i]->setSolution(Us[i], L);
+            both[i]->setPrevious(Uprev[i], Lprev);
+        }
+        CHECK(augSame(p.A, p.B));
+        CHECK(p.A.step() == gsStatus::Success);
+        CHECK(p.B.step() == gsStatus::Success);
+        CHECK(augSame(p.A, p.B));
+
+        // the guess is the fifth point of a third run, ahead of the current one
+        AugPair<S> r;
+        for (index_t k = 0; k < 5; ++k) { r.A.step(); r.B.step(); }
+        const gsVector<real_t> Ug[2] = { r.A.solutionU(), r.B.solutionU() };
+        const real_t Lg = r.A.solutionL();
+        for (index_t i = 0; i < 2; ++i)
+            both[i]->setInitialGuess(Ug[i], Lg);
+        CHECK(p.A.step() == gsStatus::Success);
+        CHECK(p.B.step() == gsStatus::Success);
+        CHECK(augSame(p.A, p.B));
+    }
+
+    /// After a few steps the bifurcation test gives the same answer and a branch
+    /// switch lands on the same point; the next step agrees as well
+    template<class S>
+    void augBifurcationSwitch()
+    {
+        AugPair<S> p;
+        for (index_t k = 0; k < 3; ++k) { p.A.step(); p.B.step(); }
+        const bool ba = p.A.isBifurcation(true);
+        const bool bb = p.B.isBifurcation(true);
+        CHECK_EQUAL(ba, bb);
+        p.A.switchBranch();
+        p.B.switchBranch();
+        const gsVector<real_t> ua = p.A.solutionU(), ub = p.B.solutionU();
+        CHECK(ua.allFinite());
+        CHECK(ua(0) == ub(0) && ua(1) == ub(1) && augValid(ub));
+        CHECK(p.A.solutionL() == p.B.solutionL());
+        const gsStatus sa = p.A.step();
+        const gsStatus sb = p.B.step();
+        CHECK(sa == sb);
+        CHECK(augSame(p.A, p.B));
+    }
+
+    /// Serial gsAPALM (two levels, two sub-intervals) on the plain and on the
+    /// augmented space returns the same flat solutions and times; every
+    /// exported vector of B carries a valid marker
+    template<class S>
+    void augApalm()
+    {
+        AugPair<S> p;
+        typedef std::pair<gsVector<real_t>, real_t> sol_t;
+        gsAPALMData<real_t, sol_t> dataA, dataB;
+        dataA.options().setInt("MaxLevel", 1); dataA.options().setInt("Verbose", 0);
+        dataB.options().setInt("MaxLevel", 1); dataB.options().setInt("Verbose", 0);
+        gsAPALM<real_t> apA(&p.A, dataA), apB(&p.B, dataB);
+        apA.options().setInt("SubIntervals", 2);
+        apB.options().setInt("SubIntervals", 2);
+        apA.initialize();
+        apB.initialize();
+        apA.solve(6);
+        apB.solve(6);
+        const std::vector<sol_t> sa = apA.getFlatSolutions();
+        const std::vector<sol_t> sb = apB.getFlatSolutions();
+        const std::vector<real_t> ta = apA.getFlatTimes();
+        const std::vector<real_t> tb = apB.getFlatTimes();
+        CHECK(sa.size() > 1);
+        CHECK_EQUAL(sa.size(), sb.size());
+        CHECK_EQUAL(ta.size(), tb.size());
+        for (size_t i = 0; i < sa.size() && i < sb.size(); ++i)
+        {
+            CHECK_EQUAL(2, sa[i].first.size());
+            CHECK(augValid(sb[i].first));
+            if (sa[i].first.size() == 2 && sb[i].first.size() == 3)
+                CHECK(sa[i].first(0) == sb[i].first(0) && sa[i].first(1) == sb[i].first(1));
+            CHECK(sa[i].second == sb[i].second);
+        }
+        for (size_t i = 0; i < ta.size() && i < tb.size(); ++i)
+            CHECK(ta[i] == tb[i]);
+        gsInfo << "Augmented-space apalm: " << sa.size() << " flat solutions, last time " << ta.back() << "\n";
+    }
+
+    /// The plain space and the augmented space step identically: the facade only
+    /// hands exported vectors only to the space's own import and difference
+    TEST(Facade_augmented_space_steps)
+    {
+        augSteps<gsALMCrisfield<real_t> >();
+        augSteps<gsALMRiks<real_t> >();
+    }
+
+    /// setSolution, setPrevious, setLength and setInitialGuess given exported
+    /// vectors of the augmented space continue the path exactly as on the plain space
+    TEST(Facade_augmented_space_restart_and_guess)
+    {
+        augRestartAndGuess<gsALMCrisfield<real_t> >();
+        augRestartAndGuess<gsALMRiks<real_t> >();
+    }
+
+    /// solutionDifference forwards to the space's difference: on the augmented
+    /// space it equals the plain difference of the heads, and it refuses vectors
+    /// that are not exports of that space (a plain 2-vector) without touching
+    /// the output
+    TEST(Facade_augmented_space_solutionDifference)
+    {
+        AugPair<gsALMCrisfield<real_t> > p;
+        for (index_t k = 0; k < 3; ++k) { p.A.step(); p.B.step(); }
+        const gsVector<real_t> a = p.A.solutionU(), b = gsVector<real_t>::Random(2);
+        gsVector<real_t> dA, dB;
+        CHECK(p.A.solutionDifference(a, b, dA));
+        CHECK(p.B.solutionDifference(augExport(a), augExport(b), dB));
+        CHECK(dA == dB);
+        CHECK(dA == a - b);
+        const gsVector<real_t> sentinel = gsVector<real_t>::Constant(2, 3.0);
+        gsVector<real_t> d = sentinel;
+        CHECK(!p.B.solutionDifference(a, b, d));
+        CHECK(d == sentinel);
+    }
+
+    /// The bifurcation test and switchBranch, which move the state by an
+    /// eigenvector estimate and a predictor, agree on both spaces
+    TEST(Facade_augmented_space_bifurcation_switch)
+    {
+        augBifurcationSwitch<gsALMCrisfield<real_t> >();
+        augBifurcationSwitch<gsALMRiks<real_t> >();
+    }
+
+    /// Serial APALM on both spaces gives bitwise equal flat solutions and times
+    TEST(Facade_augmented_space_apalm_serial)
+    {
+        UNITTEST_TIME_CONSTRAINT(800);
+        augApalm<gsALMCrisfield<real_t> >();
+        augApalm<gsALMRiks<real_t> >();
+    }
+
+    /// The marker of the augmented space is nonlinear, so the midpoint of two
+    /// distinct exported vectors (an affine combination, as a facade computing
+    /// (1-t) Ua + t Ub would form) has a marker that differs from the marker of
+    /// its head by (a0-b0)(a1-b1)/4. Both import and difference must refuse it;
+    /// with a constant marker they would accept it.
+    TEST(Facade_augmented_space_marker_rejects_affine_combination)
+    {
+        AugPair<gsALMCrisfield<real_t> > p;
+        p.A.step(); p.B.step();
+        const gsVector<real_t> Ua = p.B.solutionU();
+        p.A.step(); p.B.step();
+        const gsVector<real_t> Ub = p.B.solutionU();
+        CHECK(augValid(Ua));
+        CHECK(augValid(Ub));
+        // both state components move between the two points, so the marker error is non-zero
+        CHECK((Ua(0) - Ub(0))*(Ua(1) - Ub(1)) != 0);
+
+        const gsVector<real_t> M = 0.5*(Ua + Ub);
+        CHECK(!augValid(M));
+        const gsVector<real_t> before = p.B.solutionU();
+        CHECK(!p.augB.importCommitted(M));
+        gsVector<real_t> d;
+        CHECK(!p.augB.difference(M, Ub, d));
+        // an exact export is accepted and the refused import left the state untouched
+        CHECK(p.B.solutionU() == before);
+        CHECK(p.augB.difference(Ua, Ub, d));
+        CHECK(d == Ua.head(2) - Ub.head(2));
+    }
+
+    // ------------------------------------------------------------------
+    // Singular points: computeSingularPoint on the truss limit point.
+    // ------------------------------------------------------------------
+
+    /// The extended system of the additive formulation that solves for
+    /// (U, lambda, V) by block elimination, with the finite-difference point
+    /// (U + DeltaU) + eps (V + DeltaV) of a fixed absolute step eps. It is the
+    /// bitwise reference for the stock extended iteration on a vector space
+    /// when the bordered solve, the relative step and the divergence guard are
+    /// switched off.
+    template<class S>
+    class LegacySingularPoint : public S
+    {
+    public:
+        using S::S;
+
+    protected:
+        void _computeSingularPoint(const gsVector<real_t> & U, const real_t & L, bool switchBranch, bool jacobian, bool testPoint) override
+        {
+            bool test = (testPoint) ? this->_testSingularPoint(jacobian) : true;
+
+            this->m_U = U;
+            this->m_L = L;
+            if (test)
+            {
+                bool converged = false;
+                if (this->m_SPCompTolB != 0)
+                    this->_bisectionSolve(this->m_U, this->m_L, this->m_SPCompTolB);
+
+                converged = this->_extendedSystemSolve(this->m_U, this->m_L, this->m_SPCompTolE);
+
+                if (switchBranch && (converged || this->m_SPfail==1))
+                {
+                    this->switchBranch();
+                    return;
+                }
+
+                this->m_stability = this->m_stabilityPrev;
+            }
+        }
+
+        bool _extendedSystemSolve(const gsVector<real_t> & U, const real_t L, const real_t tol) override
+        {
+            this->m_U = U;
+            this->m_L = L;
+            gsInfo<<"Extended iterations --- Starting with U.norm = "<<this->m_U.norm()<<" and L = "<<this->m_L<<"\n";
+
+            this->m_jacMat = this->_computeJacobianAt(this->m_U, this->m_deltaU, this->m_L);
+            this->factorizeMatrix(this->m_jacMat);
+            this->m_basisResidualKTPhi = (this->m_jacMat*this->m_V).norm();
+
+            this->m_DeltaV = gsVector<real_t>::Zero(this->m_numDof);
+            this->m_DeltaU.setZero();
+            this->m_DeltaL = 0.0;
+
+            this->m_deltaV = gsVector<real_t>::Zero(this->m_numDof);
+            this->m_deltaU.setZero();
+            this->m_deltaL = 0.0;
+            if (this->m_verbose)
+                this->_initOutputExtended();
+            for (this->m_numIterations = 0; this->m_numIterations < this->m_maxIterations; ++this->m_numIterations)
+            {
+                this->_extendedSystemIteration();
+                this->m_DeltaU += this->m_deltaU;
+                this->m_DeltaL += this->m_deltaL;
+                this->m_DeltaV += this->m_deltaV;
+
+                this->m_jacMat = this->computeJacobian(this->m_U+this->m_DeltaU, this->m_deltaU);
+                this->factorizeMatrix(this->m_jacMat);
+                this->m_residueKTPhi = (this->m_jacMat*(this->m_V+this->m_DeltaV)).norm();
+                this->m_resVec = this->computeResidual(this->m_U+this->m_DeltaU, this->m_L+this->m_DeltaL);
+                this->computeResidualNorms();
+                if (this->m_verbose)
+                    this->_stepOutputExtended();
+
+                if ( this->m_residueKTPhi< tol )
+                {
+                    this->m_U += this->m_DeltaU;
+                    this->m_L += this->m_DeltaL;
+                    gsInfo<<"Iterations finished. U.norm() = "<<this->m_U.norm()<<"\t L = "<<this->m_L<<"\n";
+                    break;
+                }
+                if (this->m_numIterations == this->m_maxIterations-1)
+                {
+                    gsInfo<<"Warning: Extended iterations did not converge! \n";
+                    if (this->m_SPfail==1)
+                    {
+                        this->m_U += this->m_DeltaU;
+                        this->m_L += this->m_DeltaL;
+                        gsInfo<<"Iterations finished; continuing with last solution U.norm() = "<<this->m_U.norm()<<"\t L = "<<this->m_L<<"\n";
+                    }
+                    else
+                    {
+                        this->m_DeltaV = gsVector<real_t>::Zero(this->m_numDof);
+                        this->m_DeltaU.setZero();
+                        this->m_DeltaL = 0.0;
+
+                        this->m_deltaV = gsVector<real_t>::Zero(this->m_numDof);
+                        this->m_deltaU.setZero();
+                        this->m_deltaL = 0.0;
+                        gsInfo<<"Iterations finished. continuing with original solution U.norm() = "<<this->m_U.norm()<<"\t L = "<<this->m_L<<"\n";
+                    }
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        void _extendedSystemIteration() override
+        {
+            this->m_resVec = this->computeResidual(this->m_U+this->m_DeltaU, this->m_L+this->m_DeltaL);
+            this->m_jacMat = this->computeJacobian(this->m_U+this->m_DeltaU, this->m_deltaU);
+            this->factorizeMatrix(this->m_jacMat);
+
+            this->m_deltaUt = this->solveSystem(this->m_forcing);
+            this->m_deltaUbar = this->solveSystem(-this->m_resVec);
+
+            real_t eps = 1e-8;
+            gsSparseMatrix<real_t> jacMatEps = this->computeJacobian((this->m_U+this->m_DeltaU) + eps*(this->m_V+this->m_DeltaV));
+            this->m_note += "J";
+            gsVector<real_t> h1 = 1/eps * ( jacMatEps * this->m_deltaUt ) - 1/eps * this->m_forcing;
+            gsVector<real_t> h2 = this->m_jacMat * (this->m_V+this->m_DeltaV) + 1/eps * ( jacMatEps * this->m_deltaUbar + this->m_resVec );
+
+            this->factorizeMatrix(this->m_jacMat);
+
+            this->m_deltaVt = this->solveSystem(-h1);
+            this->m_deltaVbar = this->solveSystem(-h2);
+
+            this->m_deltaL = -( ( (this->m_V+this->m_DeltaV)/(this->m_V+this->m_DeltaV).norm() ).dot(this->m_deltaVbar)  + (this->m_V+this->m_DeltaV).norm() - 1) / ( (this->m_V+this->m_DeltaV)/(this->m_V+this->m_DeltaV).norm() ).dot( this->m_deltaVt );
+
+            this->m_deltaU = this->m_deltaL * this->m_deltaUt + this->m_deltaUbar;
+
+            this->m_deltaV = this->m_deltaL * this->m_deltaVt + this->m_deltaVbar;
+        }
+    };
+
+    /// True if the two vectors have the same length and the same bytes
+    /// (a bitwise comparison: it separates -0 from +0 and compares NaN payloads)
+    static bool singularBitEqual(const gsVector<real_t> & a, const gsVector<real_t> & b)
+    {
+        return a.size() == b.size()
+            && (a.size() == 0 || std::memcmp(a.data(), b.data(), sizeof(real_t)*static_cast<size_t>(a.size())) == 0);
+    }
+
+    /// Steps \a base until the stability changes (at most 40 steps), keeping the
+    /// state before the step that finds the change: the point from which
+    /// computeSingularPoint locates the limit point of the truss
+    static bool singularMarch(gsALMBase<real_t> & base, gsVector<real_t> & Uold, real_t & Lold)
+    {
+        for (index_t k = 0; k < 40; ++k)
+        {
+            Uold = base.solutionU();
+            Lold = base.solutionL();
+            const gsStatus st = base.step();
+            CHECK(st == gsStatus::Success);
+            if (st != gsStatus::Success)
+                return false;
+            if (base.stabilityChange())
+                return true;
+        }
+        return false;
+    }
+
+    /// Truss, a solver of type S in the configuration of FacadeSetup and the
+    /// evaluation points of the Jacobian and of the residual, recorded while
+    /// \a rec is set. With \a legacy the four options of the extended system
+    /// are at the values that reproduce the block-elimination iteration of
+    /// LegacySingularPoint; otherwise they are the defaults. With \a nanAfter
+    /// >= 0 the residual turns NaN in its first entry from the
+    /// (\a nanAfter+1)-th recorded evaluation on.
+    template<class S>
+    struct SingularRig
+    {
+        typedef typename gsStructuralAnalysisOps<real_t>::Jacobian_t   Jacobian_t;
+        typedef typename gsStructuralAnalysisOps<real_t>::ALResidual_t ALResidual_t;
+
+        gsStage0Truss<real_t> truss;
+        bool                  rec;
+        index_t               armedCalls;
+        index_t               nanAfter;
+        std::vector<gsVector<real_t> >                         jacPts;
+        std::vector<std::pair<gsVector<real_t>, real_t> >      resPts;
+        Jacobian_t            J;
+        ALResidual_t          R;
+        gsVector<real_t>      F;
+        S                     solver;
+
+        SingularRig(index_t bif, bool legacy, index_t nanAfterCalls = -1)
+        : truss(), rec(false), armedCalls(0), nanAfter(nanAfterCalls),
+          J([this](gsVector<real_t> const & U, gsSparseMatrix<real_t> & K) -> bool
+            {
+                if (rec)
+                    jacPts.push_back(U);
+                return truss.jacobianMatrix(U, K);
+            }),
+          R([this](gsVector<real_t> const & U, const real_t L, gsVector<real_t> & Rv) -> bool
+            {
+                if (rec)
+                    resPts.push_back(std::make_pair(U, L));
+                const bool ok = truss.residual(U, L, Rv);
+                if (rec && nanAfter >= 0 && ++armedCalls > nanAfter)
+                    Rv(0) = std::numeric_limits<real_t>::quiet_NaN();
+                return ok;
+            }),
+          F(truss.force()), solver(J, R, F)
+        {
+            gsOptionList opts = solver.options();
+            opts.setReal("Length", 0.05);
+            opts.setSwitch("AdaptiveLength", false);
+            opts.setInt("AdaptiveIterations", 4);
+            opts.setSwitch("Quasi", false);
+            opts.setReal("TolF", T1_tol);
+            opts.setReal("TolU", T1_tol);
+            opts.setInt("BifurcationMethod", bif);
+            if (legacy)
+            {
+                opts.setSwitch("SingularPointBordered", false);
+                opts.setReal("SingularPointFDStepRelative", 0);
+                opts.setReal("SingularPointFDStep", 1e-8);
+                opts.setSwitch("SingularPointDivergenceGuard", false);
+            }
+            solver.setOptions(opts);
+            solver.initialize();
+        }
+    private:
+        SingularRig(const SingularRig &);
+        SingularRig & operator=(const SingularRig &);
+    };
+
+    /// With the bordered solve, the relative step and the divergence guard
+    /// switched off, the stock extended iteration evaluates the Jacobian and
+    /// the residual at bitwise the same points, in the same order, as the
+    /// block-elimination iteration of LegacySingularPoint, and returns bitwise
+    /// the same point, eigenvector estimate, switched state and next step.
+    /// Both runs start from one march, so the premises (same start, a real
+    /// limit point, more than one iteration, finite-difference points
+    /// among the recorded Jacobian points) are checked.
+    TEST(Facade_singular_point_legacy_oracle)
+    {
+        for (index_t bif = 0; bif < 2; ++bif)
+        {
+            SingularRig<gsALMRiks<real_t> >                         A(bif, true);
+            SingularRig<LegacySingularPoint<gsALMRiks<real_t> > >   B(bif, true);
+
+            gsVector<real_t> UA, UB;
+            real_t LA = 0, LB = 0;
+            CHECK(singularMarch(A.solver, UA, LA));
+            CHECK(singularMarch(B.solver, UB, LB));
+            CHECK(singularBitEqual(UA, UB));
+            CHECK(LA == LB);
+
+            // the eigenvector estimate that computeSingularPoint starts from
+            CHECK_EQUAL(A.solver.isBifurcation(true), B.solver.isBifurcation(true));
+
+            A.rec = true;
+            B.rec = true;
+            const gsStatus stA = A.solver.computeSingularPoint(UA, LA, false, false, false);
+            const gsStatus stB = B.solver.computeSingularPoint(UB, LB, false, false, false);
+            A.rec = false;
+            B.rec = false;
+
+            CHECK(stA == stB);
+            CHECK_EQUAL(A.solver.numIterations(), B.solver.numIterations());
+            // at row 0 the increments vanish, so both finite-difference orderings coincide;
+            // the comparison only sees a difference from row 1 on
+            CHECK(A.solver.numIterations() >= 2);
+            const index_t rows = A.solver.numIterations() + 1;
+            // every row evaluates the Jacobian twice (tangent and finite-difference point) and
+            // the residual at least once
+            CHECK(static_cast<index_t>(A.jacPts.size()) > rows);
+            CHECK(static_cast<index_t>(A.resPts.size()) >= rows);
+
+            CHECK_EQUAL(A.jacPts.size(), B.jacPts.size());
+            for (size_t k = 0; k < A.jacPts.size() && k < B.jacPts.size(); ++k)
+                CHECK(singularBitEqual(A.jacPts[k], B.jacPts[k]));
+            CHECK_EQUAL(A.resPts.size(), B.resPts.size());
+            for (size_t k = 0; k < A.resPts.size() && k < B.resPts.size(); ++k)
+            {
+                CHECK(singularBitEqual(A.resPts[k].first, B.resPts[k].first));
+                CHECK(A.resPts[k].second == B.resPts[k].second);
+            }
+
+            CHECK(singularBitEqual(A.solver.solutionU(), B.solver.solutionU()));
+            CHECK(A.solver.solutionL() == B.solver.solutionL());
+            CHECK(singularBitEqual(A.solver.solutionV(), B.solver.solutionV()));
+            // the located point is not the start
+            CHECK(A.solver.solutionL() != LA);
+
+            gsInfo << "Facade singular point legacy oracle, bif " << bif << ": rows = " << rows
+                   << ", lambda = " << std::setprecision(17) << A.solver.solutionL()
+                   << ", Jacobian records = " << A.jacPts.size()
+                   << ", residual records = " << A.resPts.size() << "\n";
+
+            A.solver.switchBranch();
+            B.solver.switchBranch();
+            CHECK(singularBitEqual(A.solver.solutionU(), B.solver.solutionU()));
+            CHECK(A.solver.solutionL() == B.solver.solutionL());
+
+            CHECK(A.solver.step() == B.solver.step());
+            CHECK(singularBitEqual(A.solver.solutionU(), B.solver.solutionU()));
+            CHECK(A.solver.solutionL() == B.solver.solutionL());
+        }
+    }
+
+    /// At the default options the extended iteration finds the limit point of
+    /// the truss, whose load factor lambda_max is known in closed form
+    /// (gsStage0Truss::lambdaMax), in three rows of the Newton iteration on
+    /// the extended system.
+    TEST(Facade_singular_point_truss_defaults)
+    {
+        for (index_t bif = 0; bif < 2; ++bif)
+        {
+            FacadeSetup<gsALMRiks<real_t> > s(0.05, false, bif);
+            gsALMBase<real_t> & b = s.solver;
+            gsVector<real_t> Uold;
+            real_t Lold = 0;
+            CHECK(singularMarch(b, Uold, Lold));
+            b.isBifurcation(true);
+
+            const gsStatus st = b.computeSingularPoint(Uold, Lold, false, false, false);
+            CHECK(st == gsStatus::Success);
+            CHECK(b.numIterations() + 1 <= 3);
+
+            // the exact limit load, and the residual of the equilibrium equations at the result
+            CHECK_CLOSE(s.truss.lambdaMax(), b.solutionL(), 1e-9);
+            gsVector<real_t> Rv;
+            CHECK(s.truss.residual(b.solutionU(), b.solutionL(), Rv));
+            CHECK(Rv.norm() <= 1e-10);
+
+            gsInfo << "Facade singular point truss, bif " << bif << ": rows = " << b.numIterations() + 1
+                   << ", lambda = " << std::setprecision(17) << b.solutionL()
+                   << ", |U| = " << b.solutionU().norm()
+                   << ", |w - wLimit| = " << math::abs(b.solutionU()[0] - s.truss.wLimit()) << "\n";
+        }
+    }
+
+    /// The outcome of computeSingularPoint on the truss limit point after a
+    /// march, with an iteration limit that is too small for the extended
+    /// iteration to converge
+    struct SingularRun
+    {
+        gsStatus         status;
+        gsVector<real_t> U, Uold;
+        real_t           L, Lold;
+        index_t          its;
+    };
+
+    /// Marches to the limit point, then limits the extended iteration to \a maxIter rows with
+    /// SingularPointFailure \a fail, switches the divergence guard off if \a guardOff (it is on by
+    /// default) and calls computeSingularPoint, switching the branch if \a sw
+    static SingularRun singularLimitedRun(const index_t maxIter, const index_t fail, const bool guardOff, const bool sw)
+    {
+        FacadeSetup<gsALMRiks<real_t> > s(0.05, false, 1);
+        gsALMBase<real_t> & b = s.solver;
+        SingularRun r;
+        CHECK(singularMarch(b, r.Uold, r.Lold));
+        b.isBifurcation(true);
+
+        // the options are applied after the march, whose corrector needs the default MaxIter
+        const gsVector<real_t> U0 = b.solutionU(), V0 = b.solutionV();
+        const real_t L0 = b.solutionL();
+        b.options().setInt("MaxIter", maxIter);
+        b.options().setInt("SingularPointFailure", fail);
+        if (guardOff)
+            b.options().setSwitch("SingularPointDivergenceGuard", false);
+        b.applyOptions();
+        CHECK(singularBitEqual(b.solutionU(), U0));
+        CHECK(b.solutionL() == L0);
+        CHECK(singularBitEqual(b.solutionV(), V0));
+
+        r.status = b.computeSingularPoint(r.Uold, r.Lold, sw, false, false);
+        r.U   = b.solutionU();
+        r.L   = b.solutionL();
+        r.its = b.numIterations();
+        return r;
+    }
+
+    /// With two rows the extended iteration stops at its limit with the
+    /// residual still decreasing, so the guard does not fire. What
+    /// SingularPointFailure keeps then (0: the start, 1: the last iterate), that
+    /// the status reports the failure even after a requested branch switch (which
+    /// moves the state by 1e-3 along the eigenvector estimate), and that with
+    /// the guard off the status is that of the last step, are checked on one start.
+    TEST(Facade_singular_point_failure_modes)
+    {
+        // V1: guard on, keep the start
+        const SingularRun v1 = singularLimitedRun(2, 0, false, false);
+        CHECK(v1.status == gsStatus::NotConverged);
+        CHECK(v1.its == 1);
+        CHECK(singularBitEqual(v1.U, v1.Uold));
+        CHECK(v1.L == v1.Lold);
+
+        // V2: guard on, keep the last iterate
+        const SingularRun v2 = singularLimitedRun(2, 1, false, false);
+        CHECK(v2.status == gsStatus::NotConverged);
+        CHECK(v2.its == 1);
+        CHECK(!singularBitEqual(v2.U, v2.Uold));
+        CHECK(v2.L != v2.Lold);
+
+        // V3: as V2 and a branch switch, which moves U by 1e-3 and leaves lambda
+        const SingularRun v3 = singularLimitedRun(2, 1, false, true);
+        CHECK(v3.status == gsStatus::NotConverged);
+        CHECK(v3.its == 1);
+        CHECK(v3.L == v2.L);
+        CHECK_CLOSE(1e-3, (v3.U - v2.U).norm(), 1e-12);
+
+        // V4: guard off, the extended solve does not set the status, so it is the last step's
+        const SingularRun v4 = singularLimitedRun(2, 1, true, false);
+        CHECK(v4.status == gsStatus::Success);
+        CHECK(v4.its == 1);
+        CHECK(singularBitEqual(v4.U, v2.U));
+        CHECK(v4.L == v2.L);
+    }
+
+    /// A residual that turns NaN inside the extended iteration is a divergence:
+    /// the start is restored, the failure is reported, and the requested
+    /// branch switch is not taken (it would move the state by 1e-3).
+    TEST(Facade_singular_point_guard_nonfinite)
+    {
+        SingularRig<gsALMRiks<real_t> > rig(1, false, 2);
+        gsVector<real_t> Uold;
+        real_t Lold = 0;
+        CHECK(singularMarch(rig.solver, Uold, Lold));
+        rig.solver.isBifurcation(true);
+
+        rig.rec = true;
+        const gsStatus st = rig.solver.computeSingularPoint(Uold, Lold, true, false, false);
+        rig.rec = false;
+
+        // the NaN was reached inside the extended solve
+        CHECK(rig.armedCalls > rig.nanAfter);
+        CHECK(st == gsStatus::NotConverged);
+        CHECK(singularBitEqual(rig.solver.solutionU(), Uold));
+        CHECK(rig.solver.solutionL() == Lold);
+        gsInfo << "Facade singular point non-finite residual: status "
+               << static_cast<int>(st) << ", armed residual calls = " << rig.armedCalls << "\n";
+    }
+
+    /// Two-dof toys with a symmetric tangent, F = (1, 0), F_int = (u - v^2/2, g), driven by Riks and
+    /// wrapped by a serial APALM; the fundamental branch is v = 0, u = lambda, critical at lambda = 1.
+    /// Kind 0 is the supercritical pitchfork g = v - u v + v^3 (new branch u = 1 + v^2,
+    /// lambda = 1 + v^2/2), kind 1 the subcritical one g = v - u v - v^3 (u = 1 - v^2,
+    /// lambda = 1 - 1.5 v^2), kind 2 the symmetric transcritical one g = v - u v + v^2
+    /// (u = 1 + v, lambda = 1 + v - v^2/2). The first bifurcation point spawns a second branch
+    /// when "SingularPoint" is on; legacySwitch picks the legacy branch switch, and without
+    /// followAll only the first half of the new branch is followed.
+    struct PitchforkApalm
+    {
+        typedef gsStructuralAnalysisOps<real_t>::Jacobian_t   Jacobian_t;
+        typedef gsStructuralAnalysisOps<real_t>::ALResidual_t ALResidual_t;
+        typedef std::pair<gsVector<real_t>, real_t>           sol_t;
+
+        Jacobian_t               J;
+        ALResidual_t             R;
+        gsVector<real_t>         F;
+        gsALMRiks<real_t>        alm;   // must outlive ap, which keeps a pointer to it
+        gsAPALMData<real_t,sol_t> data;
+        gsAPALM<real_t>          ap;
+
+        /// APALM data with the given MaxLevel and no output
+        static gsAPALMData<real_t,sol_t> makeData(index_t maxLevel)
+        {
+            gsAPALMData<real_t,sol_t> d;
+            d.options().setInt("MaxLevel", maxLevel);
+            d.options().setInt("Verbose", 0);
+            return d;
+        }
+
+        /// Tangent of the toy of the given kind (0, 1, 2); the fundamental branch is v = 0, u = lambda
+        static Jacobian_t jacobian(index_t kind)
+        {
+            return [kind](gsVector<real_t> const & x, gsSparseMatrix<real_t> & K) -> bool
+            {
+                const real_t u = x(0), v = x(1);
+                K.resize(2, 2);
+                K.setZero();
+                K.insert(0, 0) = 1;
+                K.insert(0, 1) = -v;
+                K.insert(1, 0) = -v;
+                K.insert(1, 1) = (kind == 2) ? 1 - u + 2 * v : 1 - u + (kind == 1 ? -3 : 3) * v * v;
+                return true;
+            };
+        }
+
+        /// Residual F_int - lambda F of the toy of the given kind (0, 1, 2)
+        static ALResidual_t residual(index_t kind)
+        {
+            return [kind](gsVector<real_t> const & x, const real_t L, gsVector<real_t> & r) -> bool
+            {
+                const real_t u = x(0), v = x(1);
+                r.resize(2);
+                r(0) = u - v * v / 2 - L;
+                r(1) = (kind == 2) ? v - u * v + v * v : v - u * v + (kind == 1 ? -1 : 1) * v * v * v;
+                return true;
+            };
+        }
+
+        /// Builds the toy of the given kind, the ALM and the APALM with the given
+        /// MaxLevel; singular points are traced only if requested. The branch
+        /// switch is the legacy one if legacySwitch, else the normal-form switch
+        /// at its default options; unless followAll, only the first half of a new
+        /// branch is followed.
+        PitchforkApalm(index_t maxLevel, bool singularPoint, index_t kind = 0,
+                       bool legacySwitch = true, bool followAll = true)
+        : J(jacobian(kind)),
+          R(residual(kind)),
+          F((gsVector<real_t>(2) << 1, 0).finished()),
+          alm(J, R, F),
+          data(makeData(maxLevel)),
+          ap(&alm, data)
+        {
+            gsOptionList & o = alm.options();
+            o.setReal("Length", 0.07);
+            o.setSwitch("AdaptiveLength", false);
+            o.setReal("TolF", 1e-10);
+            o.setReal("TolU", 1e-10);
+            o.setInt("MaxIter", 30);
+            o.setString("Solver", "LU");
+            o.setInt("BifurcationMethod", 1);
+            o.setReal("SingularPointComputeTolE", 1e-10);
+            if (legacySwitch)
+                o.setSwitch("BranchSwitchNormalForm", false);
+            alm.applyOptions();
+            alm.initialize();
+
+            ap.options().setSwitch("SingularPoint", singularPoint);
+            ap.options().setReal("BifLengthMultiplier", 1);
+            if (!followAll)
+                ap.options().setSwitch("FollowAllBranches", false);
+            ap.initialize();
+        }
+    };
+
+    /// For every branch of a finished APALM run, the per-level views hold each
+    /// flat solution and time exactly once, in the bucket of its level and in
+    /// flat order, and at least minBranches branches exist
+    static void apalmFinalizeCheck(gsAPALM<real_t> & ap, index_t minBranches)
+    {
+        typedef std::pair<gsVector<real_t>, real_t> sol_t;
+        const index_t nb = ap.getHierarchy().nBranches();
+        CHECK(nb >= minBranches);
+
+        bool anyLong = false;
+        for (index_t b = 0; b < nb; ++b)
+        {
+            const std::vector<sol_t>   sols   = ap.getFlatSolutions(b);
+            const std::vector<real_t>  times  = ap.getFlatTimes(b);
+            const std::vector<index_t> levels = ap.getFlatLevels(b);
+            const std::vector<std::vector<sol_t> >  lvlSols  = ap.getSolutionsPerLevel(b);
+            const std::vector<std::vector<real_t> > lvlTimes = ap.getTimesPerLevel(b);
+            gsInfo << "APALM finalize: branch " << b << " of " << nb << ", "
+                   << sols.size() << " flat solutions, " << lvlSols.size() << " levels\n";
+
+            CHECK_EQUAL(sols.size(), times.size());
+            CHECK_EQUAL(sols.size(), levels.size());
+            CHECK_EQUAL(lvlSols.size(), lvlTimes.size());
+            if (sols.size() != times.size() || sols.size() != levels.size())
+                continue;
+            if (sols.size() >= 2)
+                anyLong = true;
+
+            // every stored level has a bucket
+            bool levelsFit = true;
+            for (size_t k = 0; k < levels.size(); ++k)
+                if (levels[k] < 0 || static_cast<size_t>(levels[k]) >= lvlSols.size()
+                    || lvlSols.size() != lvlTimes.size())
+                    levelsFit = false;
+            CHECK(levelsFit);
+
+            // the buckets together hold every flat entry exactly once
+            size_t nSols = 0, nTimes = 0;
+            for (size_t l = 0; l < lvlSols.size(); ++l)
+                nSols += lvlSols[l].size();
+            for (size_t l = 0; l < lvlTimes.size(); ++l)
+                nTimes += lvlTimes[l].size();
+            CHECK_EQUAL(sols.size(), nSols);
+            CHECK_EQUAL(sols.size(), nTimes);
+            if (!levelsFit)
+                continue;
+
+            // bucket l is the flat entries of level l, in flat order
+            for (size_t l = 0; l < lvlSols.size(); ++l)
+            {
+                size_t i = 0;
+                for (size_t k = 0; k < levels.size(); ++k)
+                {
+                    if (static_cast<size_t>(levels[k]) != l)
+                        continue;
+                    const bool inRange = i < lvlSols[l].size() && i < lvlTimes[l].size();
+                    CHECK(inRange);
+                    if (inRange)
+                    {
+                        CHECK(lvlTimes[l][i] == times[k]);
+                        CHECK(lvlSols[l][i].second == sols[k].second);
+                        const bool sameSize = lvlSols[l][i].first.size() == sols[k].first.size();
+                        CHECK(sameSize);
+                        if (sameSize)
+                            CHECK(lvlSols[l][i].first == sols[k].first);
+                    }
+                    ++i;
+                }
+                CHECK_EQUAL(i, lvlSols[l].size());
+                CHECK_EQUAL(i, lvlTimes[l].size());
+            }
+        }
+        CHECK(anyLong);
+    }
+
+    /// With one branch, the level views hold all flat solutions for MaxLevel 1,
+    /// and also for MaxLevel 0, where the interval after each initiation step is
+    /// still queued on level 1
+    TEST(APALM_finalize_one_branch_levels)
+    {
+        for (index_t maxLevel = 0; maxLevel <= 1; ++maxLevel)
+        {
+            PitchforkApalm p(maxLevel, false);
+            p.ap.solve(25);
+            gsInfo << "APALM finalize, one branch, MaxLevel " << maxLevel << "\n";
+            apalmFinalizeCheck(p.ap, 1);
+        }
+    }
+
+    /// With the bifurcation point traced, two branches exist; the level views
+    /// of both are complete (MaxLevel 0, stored levels exceed it), and a second
+    /// finalization by parallelSolve rebuilds them without stale entries
+    TEST(APALM_finalize_two_branches)
+    {
+        PitchforkApalm p(0, true);
+        p.ap.solve(25);
+        gsInfo << "APALM finalize, singular point on, after solve\n";
+        apalmFinalizeCheck(p.ap, 2);
+
+        p.ap.parallelSolve();
+        gsInfo << "APALM finalize, singular point on, after parallelSolve\n";
+        apalmFinalizeCheck(p.ap, 2);
+    }
+
+    typedef std::pair<gsVector<real_t>, real_t> ToySol;
+
+    /// u and lambda of the exact new branch of the toy of the given kind (see PitchforkApalm) at
+    /// the lateral deflection v
+    static void toyExactBranch(index_t kind, real_t v, real_t & u, real_t & L)
+    {
+        if (kind == 0)
+        {
+            u = 1 + v * v;
+            L = 1 + v * v / 2;
+        }
+        else if (kind == 1)
+        {
+            u = 1 - v * v;
+            L = 1 - real_t(1.5) * v * v;
+        }
+        else
+        {
+            u = 1 + v;
+            L = 1 + v - v * v / 2;
+        }
+    }
+
+    /// Largest deviation of the point (U, L) from the exact new branch of the toy of the given kind
+    static real_t toyBranchError(index_t kind, const gsVector<real_t> & U, real_t L)
+    {
+        if (U.size() != 2)
+            return std::numeric_limits<real_t>::infinity();
+        real_t u, Lex;
+        toyExactBranch(kind, U(1), u, Lex);
+        return math::max(math::abs(U(0) - u), math::abs(L - Lex));
+    }
+
+    /// The point as text with full precision
+    static std::string toyPoint(const ToySol & s)
+    {
+        std::ostringstream os;
+        os << std::setprecision(17) << "(";
+        for (index_t i = 0; i < s.first.size(); ++i)
+            os << s.first(i) << ", ";
+        os << s.second << ")";
+        return os.str();
+    }
+
+    /// Every point of the fundamental branch of a toy has v = 0 and u = lambda to 1e-8
+    static void toyFundamentalGates(const std::vector<ToySol> & flat)
+    {
+        CHECK(!flat.empty());
+        bool onBranch = true;
+        for (size_t k = 0; k < flat.size(); ++k)
+            onBranch = onBranch && flat[k].first.size() == 2
+                       && math::abs(flat[k].first(1)) <= 1e-8
+                       && math::abs(flat[k].first(0) - flat[k].second) <= 1e-8;
+        CHECK(onBranch);
+    }
+
+    /// Gates of one half of the new branch of a toy: every flat point is on the exact branch of its
+    /// kind to 1e-8, v is nonzero and of one sign; if \a monotone, |v| strictly increases and lambda
+    /// strictly increases (kind 0) or decreases (kind 1) along the flat order. Returns the sign of v,
+    /// or 0 if the half is empty or has mixed signs.
+    static index_t toyNewBranchGates(index_t kind, const std::vector<ToySol> & flat, bool monotone)
+    {
+        CHECK(!flat.empty());
+        if (flat.empty() || flat[0].first.size() != 2)
+            return 0;
+        const index_t sign = flat[0].first(1) > 0 ? 1 : -1;
+        bool sized = true, nonzero = true, oneSign = true, onBranch = true, grows = true;
+        real_t worst = 0;
+        for (size_t k = 0; k < flat.size(); ++k)
+        {
+            sized = sized && flat[k].first.size() == 2;
+            if (!sized)
+                break;
+            const real_t v = flat[k].first(1);
+            nonzero = nonzero && v != 0;
+            oneSign = oneSign && ((v > 0 ? 1 : -1) == sign);
+            worst = math::max(worst, toyBranchError(kind, flat[k].first, flat[k].second));
+            if (monotone && k > 0)
+            {
+                const ToySol & q = flat[k - 1];
+                grows = grows && math::abs(v) > math::abs(q.first(1))
+                        && (kind == 0 ? flat[k].second > q.second : flat[k].second < q.second);
+            }
+        }
+        onBranch = worst <= 1e-8;
+        gsInfo << "  half with " << flat.size() << " points, v sign " << sign << ", largest distance from the exact branch "
+               << worst << "\n";
+        CHECK(sized);
+        CHECK(nonzero);
+        CHECK(oneSign);
+        CHECK(onBranch);
+        if (monotone)
+        {
+            CHECK(grows);
+        }
+        return (sized && nonzero && oneSign) ? sign : 0;
+    }
+
+    /// With the normal-form switch a bifurcation point of a pitchfork starts both halves of the new branch,
+    /// one on each side of the fundamental branch, each on the exact branch of its toy
+    TEST(APALM_bifurcation_splits_both_sides)
+    {
+        for (index_t kind = 0; kind <= 1; ++kind)
+        {
+            PitchforkApalm p(0, true, kind, false);
+            p.ap.solve(25);
+            const index_t nb = p.ap.getHierarchy().nBranches();
+            gsInfo << "APALM bifurcation, kind " << kind << ": " << nb << " branches\n";
+            CHECK(nb == 3);
+            if (nb != 3)
+                continue;
+            const std::vector<ToySol> b0 = p.ap.getFlatSolutions(0);
+            const std::vector<ToySol> b1 = p.ap.getFlatSolutions(1);
+            const std::vector<ToySol> b2 = p.ap.getFlatSolutions(2);
+            toyFundamentalGates(b0);
+            const index_t s1 = toyNewBranchGates(kind, b1, true);
+            const index_t s2 = toyNewBranchGates(kind, b2, true);
+            CHECK(s1 != 0);
+            CHECK(s2 != 0);
+            CHECK(s1 * s2 < 0);
+            if (!b1.empty() && !b2.empty())
+                gsInfo << "  first points " << toyPoint(b1[0]) << " and " << toyPoint(b2[0]) << "\n";
+        }
+    }
+
+    /// Without FollowAllBranches only the first half of the new branch is followed; it is the same
+    /// half as the first half of the run that follows both
+    TEST(APALM_bifurcation_follow_one_side)
+    {
+        PitchforkApalm all(0, true, 1, false);
+        PitchforkApalm one(0, true, 1, false, false);
+        all.ap.solve(25);
+        one.ap.solve(25);
+        const index_t nb = one.ap.getHierarchy().nBranches();
+        gsInfo << "APALM bifurcation, one side followed: " << nb << " branches\n";
+        CHECK(nb == 2);
+        CHECK(all.ap.getHierarchy().nBranches() == 3);
+        if (nb != 2 || all.ap.getHierarchy().nBranches() != 3)
+            return;
+        const std::vector<ToySol> bOne = one.ap.getFlatSolutions(1);
+        const std::vector<ToySol> bAll = all.ap.getFlatSolutions(1);
+        // the sign of v follows the located eigenvector, so it is not gated
+        CHECK(toyNewBranchGates(1, bOne, true) != 0);
+        CHECK(!bOne.empty());
+        CHECK(!bAll.empty());
+        if (bOne.empty() || bAll.empty())
+            return;
+        const bool sameSize = bOne[0].first.size() == bAll[0].first.size();
+        CHECK(sameSize);
+        if (!sameSize)
+            return;
+        const real_t gap = (bOne[0].first - bAll[0].first).norm() + math::abs(bOne[0].second - bAll[0].second);
+        gsInfo << "  first point " << toyPoint(bOne[0]) << " against " << toyPoint(bAll[0]) << ", gap " << gap
+               << ", bitwise equal " << (bOne[0].first == bAll[0].first && bOne[0].second == bAll[0].second) << "\n";
+        CHECK(gap <= 1e-12);
+    }
+
+    /// The legacy switch splits the bifurcation point into one new branch whose first point is the point
+    /// kicked by (1/Perturbation) times the null vector, 1e-3 away from the bifurcation point
+    TEST(APALM_bifurcation_legacy_two_branches)
+    {
+        PitchforkApalm p(0, true);
+        p.ap.solve(25);
+        const index_t nb = p.ap.getHierarchy().nBranches();
+        gsInfo << "APALM bifurcation, legacy switch: " << nb << " branches\n";
+        CHECK(nb == 2);
+        if (nb != 2)
+            return;
+        const std::vector<ToySol> b0 = p.ap.getFlatSolutions(0);
+        const std::vector<ToySol> b1 = p.ap.getFlatSolutions(1);
+        toyFundamentalGates(b0);
+        CHECK(!b0.empty());
+        CHECK(!b1.empty());
+        if (b0.empty() || b1.empty() || b0.back().first.size() != 2 || b1[0].first.size() != 2)
+            return;
+        // the fundamental branch ends at the bifurcation point
+        const gsVector<real_t> & Ustar = b0.back().first;
+        const real_t Lstar = b0.back().second;
+        CHECK(math::abs(Lstar - 1) <= 1e-8);
+        const real_t kick = (b1[0].first - Ustar).norm();
+        gsInfo << "  bifurcation point " << toyPoint(b0.back()) << ", first point of the new branch " << toyPoint(b1[0])
+               << ", kick " << kick << "\n";
+        CHECK(math::abs(kick - 1e-3) <= 1e-12);
+        CHECK(math::abs(b1[0].second - Lstar) <= 1e-14);
+    }
+
+    /// A start point added with the point before it keeps both: the first job of the branch starts at
+    /// the start point with the previous point as its history, and the call without a previous point
+    /// uses the start point for both
+    TEST(APALMData_start_point_with_previous)
+    {
+        typedef std::pair<gsVector<real_t>, real_t> sol_t;
+        const sol_t start((gsVector<real_t>(2) << 1.0, 0.25).finished(), 1.5);
+        const sol_t prev((gsVector<real_t>(2) << 0.75, -0.5).finished(), 1.25);
+
+        gsAPALMData<real_t, sol_t> d;
+        d.options().setInt("Verbose", 0);
+        d.addStartPoint(real_t(0), start, prev);
+        CHECK(!d.empty());
+        const std::tuple<index_t, real_t, sol_t, sol_t> job = d.pop();
+        CHECK(std::get<2>(job).first.size() == 2);
+        CHECK(std::get<3>(job).first.size() == 2);
+        if (std::get<2>(job).first.size() == 2 && std::get<3>(job).first.size() == 2)
+        {
+            CHECK(std::get<2>(job).first == start.first);
+            CHECK(std::get<2>(job).second == start.second);
+            CHECK(std::get<3>(job).first == prev.first);
+            CHECK(std::get<3>(job).second == prev.second);
+        }
+
+        gsAPALMData<real_t, sol_t> d2;
+        d2.options().setInt("Verbose", 0);
+        d2.addStartPoint(real_t(0), start);
+        const std::tuple<index_t, real_t, sol_t, sol_t> job2 = d2.pop();
+        CHECK(std::get<3>(job2).first.size() == 2);
+        if (std::get<3>(job2).first.size() == 2)
+        {
+            CHECK(std::get<3>(job2).first == start.first);
+            CHECK(std::get<3>(job2).second == start.second);
+        }
+    }
+
+    /// Reads the classification stored by the branch switch of an ALM preset
+    template <class S>
+    struct BranchSwitchProbe : S
+    {
+        using S::S;
+        index_t bsType()    const { return this->m_BSType; }
+        real_t  bsB11u()    const { return this->m_BSb11u; }
+        real_t  bsStepLen() const { return this->m_BSStepLen; }
+        bool    bsLocated() const { return this->m_SPLocated; }
+    };
+
+    /// A toy of the given kind whose singular point is located from a start off the fundamental branch
+    /// (lambda = 1 - 1e-4, v = 1e-3, previous point 0.05 earlier), ready for switchBranch. The branch switch
+    /// is the normal-form one at its default options unless legacySwitch.
+    template <class ALM>
+    static std::unique_ptr<BranchSwitchProbe<ALM> > locatedToy(index_t kind, bool legacySwitch = false)
+    {
+        gsVector<real_t> F = (gsVector<real_t>(2) << 1, 0).finished();
+        PitchforkApalm::Jacobian_t J = PitchforkApalm::jacobian(kind);
+        PitchforkApalm::ALResidual_t R = PitchforkApalm::residual(kind);
+        // the solver keeps copies of the operators and of the force
+        std::unique_ptr<BranchSwitchProbe<ALM> > alm(new BranchSwitchProbe<ALM>(J, R, F));
+        gsOptionList & o = alm->options();
+        o.setReal("Length", 0.07);
+        o.setSwitch("AdaptiveLength", false);
+        o.setReal("TolF", 1e-10);
+        o.setReal("TolU", 1e-10);
+        o.setInt("MaxIter", 30);
+        o.setString("Solver", "LU");
+        o.setInt("BifurcationMethod", 1);
+        o.setReal("SingularPointComputeTolE", 1e-10);
+        if (legacySwitch)
+            o.setSwitch("BranchSwitchNormalForm", false);
+        alm->applyOptions();
+        alm->initialize();
+        const real_t l0 = 1 - 1e-4;
+        const gsVector<real_t> U0 = (gsVector<real_t>(2) << l0, 1e-3).finished();
+        const gsVector<real_t> Up = (gsVector<real_t>(2) << l0 - 0.05, 0).finished();
+        alm->setSolution(U0, l0);
+        alm->setPrevious(Up, l0 - 0.05);
+        alm->isBifurcation(true);
+        const gsStatus st = alm->computeSingularPoint(U0, l0, false, false, false);
+        CHECK(st == gsStatus::Success);
+        CHECK(alm->bsLocated());
+        return alm;
+    }
+
+    /// The other half of the new branch of a pitchfork is reached from the same bifurcation point by
+    /// switchBranchSide: the located state is recommitted and the second step leaves on the opposite side,
+    /// on the exact branch; the legacy switch has no halves
+    TEST(Facade_switchBranchSide_toyP)
+    {
+        for (index_t kind = 0; kind <= 1; ++kind)
+        {
+            std::unique_ptr<BranchSwitchProbe<gsALMRiks<real_t> > > alm = locatedToy<gsALMRiks<real_t> >(kind);
+            const gsVector<real_t> Uloc = alm->solutionU();
+            const real_t Lloc = alm->solutionL();
+            alm->switchBranch();
+            CHECK(alm->branchSwitchPending());
+            CHECK(alm->bsType() == 1);
+            const index_t side1 = alm->branchSwitchSide();
+            CHECK(alm->step() == gsStatus::Success);
+            CHECK(alm->branchSwitchCheck() == 1);
+            const gsVector<real_t> U1 = alm->solutionU();
+            const real_t L1 = alm->solutionL();
+
+            CHECK(alm->switchBranchSide(-side1));
+            CHECK(alm->branchSwitchSide() == -side1);
+            CHECK(alm->branchSwitchPending());
+            // the bifurcation point is committed again before the second half starts
+            CHECK(alm->solutionU().size() == Uloc.size());
+            if (alm->solutionU().size() == Uloc.size())
+                CHECK(alm->solutionU() == Uloc);
+            CHECK(alm->solutionL() == Lloc);
+            CHECK(alm->step() == gsStatus::Success);
+            const gsVector<real_t> U2 = alm->solutionU();
+            const real_t L2 = alm->solutionL();
+            const real_t err = toyBranchError(kind, U2, L2);
+            gsInfo << "switchBranchSide, kind " << kind << ": first half v " << U1(1) << " lambda " << L1
+                   << ", second half v " << U2(1) << " lambda " << L2 << ", distance from the exact branch " << err
+                   << ", check " << alm->branchSwitchCheck() << "\n";
+            CHECK(err <= 1e-8);
+            CHECK(U2(1) * U1(1) < 0);
+            CHECK((L2 - Lloc) * (L1 - Lloc) > 0);
+            CHECK(kind == 0 ? L2 > Lloc : L2 < Lloc);
+            CHECK(alm->branchSwitchCheck() == 1);
+            CHECK(!alm->switchBranchSide(2));
+            CHECK(!alm->switchBranchSide(0));
+        }
+
+        std::unique_ptr<BranchSwitchProbe<gsALMRiks<real_t> > > leg = locatedToy<gsALMRiks<real_t> >(0, true);
+        leg->switchBranch();
+        CHECK(leg->bsType() == 0);
+        CHECK(!leg->switchBranchSide(1));
+        CHECK(!leg->switchBranchSide(-1));
+        CHECK(!leg->branchSwitchPending());
+    }
+
+    /// Result of locating the fold of a fold toy and switching the branch there
+    struct FoldRun
+    {
+        bool ok, located, locatedAfter, pending;
+        index_t type, check;
+        real_t lstar, b11u, stepLen;
+        FoldRun() : ok(false), located(false), locatedAfter(true), pending(true), type(9), check(9),
+                    lstar(0), b11u(0), stepLen(0) { }
+    };
+
+    /// Fold toys with a fold at u = 1, lambda = 2/3, F = e_0: kind 0 is F_int = (u - u^3/3, v - S), decoupled;
+    /// kind 1 is F_int = (u - u^3/3, v - u^2/2, w - S), whose lateral dofs respond to u. The march from
+    /// lambda = 0 stops at the stability change, the singular point is located and the branch switched.
+    static FoldRun foldToy(index_t kind, real_t len, real_t S)
+    {
+        FoldRun r;
+        const index_t n = (kind == 0) ? 2 : 3;
+        gsVector<real_t> F = gsVector<real_t>::Zero(n);
+        F(0) = 1;
+        PitchforkApalm::Jacobian_t J = [kind, n](const gsVector<real_t> & x, gsSparseMatrix<real_t> & K) -> bool
+        {
+            const real_t u = x(0);
+            K.resize(n, n);
+            K.setZero();
+            K.insert(0, 0) = 1 - u * u;
+            K.insert(1, 1) = 1;
+            if (kind == 1)
+            {
+                K.insert(1, 0) = -u;
+                K.insert(2, 2) = 1;
+            }
+            return true;
+        };
+        PitchforkApalm::ALResidual_t Res = [kind, S](const gsVector<real_t> & x, const real_t L, gsVector<real_t> & R) -> bool
+        {
+            const real_t u = x(0);
+            R.resize(kind == 0 ? 2 : 3);
+            R(0) = u - u * u * u / 3 - L;
+            if (kind == 0)
+                R(1) = x(1) - S;
+            else
+            {
+                R(1) = x(1) - u * u / 2;
+                R(2) = x(2) - S;
+            }
+            return true;
+        };
+        BranchSwitchProbe<gsALMRiks<real_t> > alm(J, Res, F);
+        gsOptionList & o = alm.options();
+        o.setReal("Length", len);
+        o.setSwitch("AdaptiveLength", false);
+        o.setReal("TolF", 1e-10);
+        o.setReal("TolU", 1e-10);
+        o.setInt("MaxIter", 30);
+        o.setString("Solver", "LU");
+        o.setInt("BifurcationMethod", 1);
+        o.setReal("SingularPointComputeTolE", 1e-10);
+        alm.applyOptions();
+        alm.initialize();
+        gsVector<real_t> U0 = gsVector<real_t>::Zero(n);
+        U0(n - 1) = S;
+        alm.setSolution(U0, 0);
+        gsVector<real_t> Uold;
+        real_t Lold = 0;
+        bool found = false;
+        for (index_t k = 0; k < 100000 && !found; ++k)
+        {
+            Uold = alm.solutionU();
+            Lold = alm.solutionL();
+            if (alm.step() != gsStatus::Success)
+                break;
+            found = alm.stabilityChange();
+        }
+        CHECK(found);
+        if (!found)
+            return r;
+        alm.isBifurcation(true);
+        const gsStatus sp = alm.computeSingularPoint(Uold, Lold, false, false, false);
+        r.located = alm.bsLocated() && sp == gsStatus::Success;
+        alm.switchBranch();
+        r.ok = true;
+        r.locatedAfter = alm.bsLocated();
+        r.pending = alm.branchSwitchPending();
+        r.type = alm.bsType();
+        r.check = alm.branchSwitchCheck();
+        r.b11u = alm.bsB11u();
+        r.stepLen = alm.bsStepLen();
+        r.lstar = alm.solutionL();
+        return r;
+    }
+
+    /// At a fold the normal-form switch does not apply: the classification (offset of the located point
+    /// along the force against the last increment, BranchSwitchFoldTol) sends it to the legacy switch,
+    /// which has no pending seed. The coupled toy has b11u of order one, so there the fold test, not the
+    /// degenerate case b11u = 0, decides.
+    TEST(Facade_fold_takes_legacy_switch)
+    {
+        const index_t kinds[11]  = {0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1};
+        const real_t  lens[11]   = {0.1, 0.05, 0.01, 0.002, 0.0005, 0.01, 0.05, 0.05, 0.05, 0.05, 0.05};
+        const real_t  shifts[11] = {0, 0, 0, 0, 0, 10, 100, 0, 10, 100, 1000};
+        for (index_t c = 0; c < 11; ++c)
+        {
+            const FoldRun r = foldToy(kinds[c], lens[c], shifts[c]);
+            CHECK(r.ok);
+            if (!r.ok)
+                continue;
+            gsInfo << "fold toy " << kinds[c] << ", length " << lens[c] << ", S " << shifts[c] << ": located " << r.located
+                   << ", lambda* " << r.lstar << ", b11u " << r.b11u << ", last increment " << r.stepLen
+                   << ", type " << r.type << ", check " << r.check << "\n";
+            CHECK(r.located);
+            CHECK(!r.locatedAfter);
+            CHECK(r.type == 0);
+            CHECK(r.check == 0);
+            CHECK(!r.pending);
+            if (kinds[c] == 1)
+            {
+                // the fold test was reached with a nonzero projection of the force
+                CHECK(math::abs(r.b11u) >= 0.5);
+            }
+        }
+    }
+
+    /// A located point off the fundamental branch of a pitchfork takes the normal-form switch with every
+    /// path constraint, since its offset from the fundamental branch is small against the last increment;
+    /// the new branch is then followed on the exact branch with |v| growing
+    template <class ALM>
+    static void offBranchSwitch(const char * name)
+    {
+        std::unique_ptr<BranchSwitchProbe<ALM> > alm = locatedToy<ALM>(0);
+        alm->switchBranch();
+        gsInfo << "off-branch switch, " << name << ": b11u " << alm->bsB11u() << ", last increment " << alm->bsStepLen() << "\n";
+        CHECK(alm->branchSwitchPending());
+        CHECK(alm->bsType() == 1);
+        real_t vOld = alm->solutionU().size() == 2 ? math::abs(alm->solutionU()(1)) : 0;
+        for (index_t k = 0; k < 6; ++k)
+        {
+            CHECK(alm->step() == gsStatus::Success);
+            if (k == 0)
+            {
+                CHECK(alm->branchSwitchCheck() == 1);
+            }
+            const gsVector<real_t> U = alm->solutionU();
+            CHECK(U.size() == 2);
+            if (U.size() != 2)
+                return;
+            const real_t err = toyBranchError(0, U, alm->solutionL());
+            gsInfo << "  step " << k + 1 << ": v " << U(1) << " lambda " << alm->solutionL() << ", distance from the exact branch "
+                   << err << "\n";
+            CHECK(err <= 1e-8);
+            CHECK(math::abs(U(1)) > vOld);
+            vOld = math::abs(U(1));
+        }
+    }
+
+    /// The off-branch located point of the supercritical pitchfork takes the normal-form switch with Riks,
+    /// Crisfield, consistent Crisfield and load control
+    TEST(Facade_branch_switch_off_branch_point)
+    {
+        offBranchSwitch<gsALMRiks<real_t> >("Riks");
+        offBranchSwitch<gsALMCrisfield<real_t> >("Crisfield");
+        offBranchSwitch<gsALMConsistentCrisfield<real_t> >("consistent Crisfield");
+        offBranchSwitch<gsALMLoadControl<real_t> >("load control");
+    }
+
+    /// The transcritical toy has an asymmetric new branch u = 1 + v, lambda = 1 + v - v^2/2: its bifurcation point
+    /// splits into two halves on opposite sides, the first with the load rising and the second with it falling
+    TEST(APALM_bifurcation_transcritical_splits)
+    {
+        PitchforkApalm p(0, true, 2, false);
+        p.ap.solve(25);
+        const index_t nb = p.ap.getHierarchy().nBranches();
+        gsInfo << "APALM bifurcation, transcritical: " << nb << " branches\n";
+        CHECK(nb == 3);
+        if (nb != 3)
+            return;
+        const std::vector<ToySol> b0 = p.ap.getFlatSolutions(0);
+        const std::vector<ToySol> b1 = p.ap.getFlatSolutions(1);
+        const std::vector<ToySol> b2 = p.ap.getFlatSolutions(2);
+        toyFundamentalGates(b0);
+        // the first half passes its own fold, so there is no monotonicity gate
+        const index_t s1 = toyNewBranchGates(2, b1, false);
+        const index_t s2 = toyNewBranchGates(2, b2, false);
+        CHECK(s1 != 0);
+        CHECK(s2 != 0);
+        CHECK(s1 * s2 < 0);
+        CHECK(!b1.empty());
+        CHECK(!b2.empty());
+        if (b1.empty() || b2.empty())
+            return;
+        gsInfo << "  first points " << toyPoint(b1[0]) << " and " << toyPoint(b2[0]) << "\n";
+        CHECK(b1[0].second > 1);
+        CHECK(b2[0].second < 1);
     }
 }

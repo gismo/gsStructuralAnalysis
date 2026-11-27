@@ -60,11 +60,20 @@ public:
 
   void addStartPoint(const T & time, const solution_t & solution, bool priority = false);
 
+  /// Starts a new branch at \a solution, with \a previous as the point before it on the path: the first job of the
+  /// branch (and the first correction interval) steps from \a solution with the secant history solution - previous.
+  /// \a previous is not a point of the branch. addStartPoint(time, solution, priority) is this with previous = solution.
+  void addStartPoint(const T & time, const solution_t & solution, const solution_t & previous, bool priority = false);
+
   void appendPoint(bool priority = false);
 
   void appendData(const T & time, const solution_t & solution, bool priority=false);
 
   void setData(const std::vector<T> & times, const std::vector<solution_t> & solutions);
+
+  /// As setData(times, solutions), with \a previous0 as the previous point of the first solution (the previous point of
+  /// every other solution is its predecessor); setData(times, solutions) is this with previous0 = solutions[0].
+  void setData(const std::vector<T> & times, const std::vector<solution_t> & solutions, const solution_t & previous0);
 
   void init(const std::vector<T> & times, const std::vector<solution_t> & solutions);
 

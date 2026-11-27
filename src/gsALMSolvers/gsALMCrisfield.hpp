@@ -56,11 +56,12 @@ void gsALMCrisfield<T>::initMethods()
 template <class T>
 void gsALMCrisfield<T>::applyInitialGuess(const gsVector<T> & Uguess, T Lguess)
 {
-    if (Uguess.size() != this->m_U.size())
+    gsVector<T> DU;
+    if (!this->stateSpace().difference(Uguess, this->m_U, DU))
         return;
 
     gsStepHistory<T> h;
-    h.DeltaU     = -(Uguess - this->m_U);
+    h.DeltaU     = -DU;
     h.DeltaL     = -(Lguess - this->m_L);
     h.stepSize   = this->driver().controller().previousLength();
     h.iterations = 0;
