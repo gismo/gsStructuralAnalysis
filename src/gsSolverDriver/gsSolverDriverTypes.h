@@ -85,7 +85,7 @@ struct gsStepHistory
 {
     gsVector<T> DeltaU;        ///< \f$\Delta U\f$ of the accepted step, tangent size
     T           DeltaL = 0;    ///< \f$\Delta\lambda\f$ of the accepted step
-    T           stepSize = 0;  ///< Step size \f$s\f$ of the accepted step
+    T           length = 0;    ///< Step length \f$s\f$ of the accepted step
     index_t     iterations = 0;///< Corrector updates the accepted step needed
     bool        valid = false; ///< False until the first step is accepted
 
@@ -94,7 +94,7 @@ struct gsStepHistory
     {
         DeltaU.resize(0);
         DeltaL     = 0;
-        stepSize   = 0;
+        length     = 0;
         iterations = 0;
         valid      = false;
     }
@@ -145,7 +145,7 @@ struct gsStepContext
     T lambda = 0;              ///< \f$\lambda\f$ at the last commit
     T DeltaL = 0;              ///< \f$\Delta\lambda\f$ accumulated in this step (predictor and corrections)
     T deltaL = 0;              ///< \f$\delta\lambda\f$ of the latest update
-    T stepSize = 0;            ///< Step size \f$s\f$: the \f$\Delta\lambda\f$ target (load/displacement control) or the arc length; the constraint's stepIsLoadIncrement() says which
+    T stepSize = 0;            ///< Step size \f$s\f$: the \f$\Delta\lambda\f$ target (load/displacement control) or the arc length; the constraint's stepIsLoadIncrement() says which. gsTimeDriver stores the time step \f$h\f$ here
     gsVector<T> DeltaU;        ///< \f$\Delta U\f$ accumulated in this step, tangent size
     gsVector<T> deltaU;        ///< \f$\delta U\f$ of the latest update, tangent size
     gsVector<T> R;             ///< Residual \f$\lambda_w F - F_{int}\f$ at the working state, \f$\lambda_w\f$ = lambda + DeltaL, tangent size

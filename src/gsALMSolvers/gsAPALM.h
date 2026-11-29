@@ -106,10 +106,11 @@ public:
   /**
    * @brief      Initializes the method
    *
-   * The start point is \f$\lambda=0\f$ with \f$U\f$ the present exported state
-   * of the ALM, gsALMBase::solutionU() (zero for a freshly initialised
-   * vector-valued ALM; the reference configuration of a rod after the ALM's
-   * initialize()).
+   * The start point is the present point of the ALM,
+   * (gsALMBase::solutionU(), gsALMBase::solutionL()): (0, 0) for a freshly
+   * initialised vector-valued ALM, (reference configuration, 0) for a rod
+   * after the ALM's initialize(). A point set by gsALMBase::setSolution or
+   * reached by gsALMBase::step() is taken as is.
    */
   virtual void initialize();
 

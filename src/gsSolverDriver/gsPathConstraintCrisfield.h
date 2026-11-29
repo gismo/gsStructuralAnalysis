@@ -40,10 +40,16 @@ namespace gismo
    With \f$\varphi=-1\f$ (automatic), \f$\varphi\f$ is recomputed at every
    predict(): on the first step \f$\varphi=\|u_t\|/\|F\|\f$, which places the
    predictor on the sphere, and on every other step the secant ratio
-   \f$\varphi=\|U\|/(|\lambda|\,\|F\|)\f$ of the committed state, taken
+   \f$\varphi=\|U\|/(|\lambda|\,\|F\|)\f$ at the committed state, taken
    without a guard. It is therefore infinite or NaN at \f$\lambda=0\f$ and
    unbounded as \f$\lambda\to0\f$; such a value is not an error here and
-   reaches the convergence tests.
+   reaches the convergence tests. \f$U\f$ in the secant ratio is the state
+   space's magnitude() (exportWorking() when magnitude() is empty), so the
+   automatic scaling assumes an additive state, on which that is \f$|U|\f$.
+   On a multiplicative state such as a Cosserat rod, magnitude() holds
+   absolute positions and 0 on rotations, and \f$\varphi\f$ would depend on
+   where the body sits in space: set \f$\varphi\f$ to 0 or to a fixed value
+   there.
 
    <b>Predictor.</b> First step (no usable previous increment): with
    \f$u_t=K^{-1}F\f$, \f$\Delta\lambda=s/\sqrt{2\,u_t\!\cdot\!u_t}\f$ and

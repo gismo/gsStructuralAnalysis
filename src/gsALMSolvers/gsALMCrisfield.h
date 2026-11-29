@@ -29,7 +29,10 @@ namespace gismo
 
     Options, in addition to those of gsALMBase:
     <ul>
-    <li>"Scaling" (-1): the scaling \f$\varphi\f$; -1 selects the automatic scaling.</li>
+    <li>"Scaling" (-1): the scaling \f$\varphi\f$; -1 selects the automatic scaling,
+    whose secant ratio takes \f$\|U\|\f$ from the state space's magnitude() and so
+    assumes an additive state (see gsCrisfieldConstraint). On a multiplicative
+    state such as a Cosserat rod, set "Scaling" to 0 or to a fixed \f$\varphi\f$.</li>
     <li>"AngleMethod" (0): root choice by the previous increment of 0 = the last
     accepted step, 1 = the previous iteration, 2 = the predictor. Any other value
     is rejected by a GISMO_ENSURE when the options are applied.</li>

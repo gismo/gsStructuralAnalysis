@@ -128,11 +128,10 @@ bool gsCrisfieldConstraint<T>::correct(gsStepContext<T> & ctx, const gsVector<T>
     const T s = ctx.stepSize;
 
     // Previous increment (oldU, oldL) of the angle criterion
-    const gsVector<T> zero = gsVector<T>::Zero(n);
     const bool usePred = (m_angle == angle::Predictor) && m_DeltaUpred.size() == n;
     const bool useIter = (m_angle == angle::Iteration);
     const bool useStep = !useIter && !usePred && !firstStep(ctx);
-    const gsVector<T> & oldU = useIter ? ctx.DeltaU : (usePred ? m_DeltaUpred : (useStep ? ctx.prev.DeltaU : zero));
+    const gsVector<T> * oldU = useIter ? &ctx.DeltaU : (usePred ? &m_DeltaUpred : (useStep ? &ctx.prev.DeltaU : NULL));
     const T oldL = useIter ? ctx.DeltaL : (usePred ? m_DeltaLpred : (useStep ? ctx.prev.DeltaL : T(0)));
 
     const T lamold = ctx.deltaL;
@@ -155,27 +154,14 @@ bool gsCrisfieldConstraint<T>::correct(gsStepContext<T> & ctx, const gsVector<T>
     // Root choice by the angle criterion of Ritto-Correa and Camotim (2008): the
     // root with the larger inner product with the previous increment. The load
     // term is weighted by phi^2, not by psi = phi^2 |F|^2 as in the MU predictor.
+    // The term eta <dUbar, oldU> is common to both roots and cancels, so the
+    // comparison is between the scalars dl_i*g; a tie or NaN keeps dl0.
     auto chooseRoot = [&](const T dl0, const T dl1)
     {
-        const gsVector<T> deltaU1 = eta*dUbar + dUt*dl0;
-        const gsVector<T> deltaU2 = eta*dUbar + dUt*dl1;
-        const T DOT1 = dl0*(oldU.dot(dUt) + math::pow(m_phi,2)*oldL);
-        const T DOT2 = dl1*(oldU.dot(dUt) + math::pow(m_phi,2)*oldL);
-        if (DOT1 > DOT2)
-        {
-            ctx.deltaL = dl0;
-            ctx.deltaU = deltaU1;
-        }
-        else if (DOT1 < DOT2)
-        {
-            ctx.deltaL = dl1;
-            ctx.deltaU = deltaU2;
-        }
-        else
-        {
-            ctx.deltaL = dl0;
-            ctx.deltaU = deltaU1;
-        }
+        const T g = oldU ? oldU->dot(dUt) + math::pow(m_phi,2)*oldL : T(0);
+        const T dl = (dl0*g < dl1*g) ? dl1 : dl0;
+        ctx.deltaL = dl;
+        ctx.deltaU = eta*dUbar + dUt*dl;
     };
 
     if (disc >= 0)
@@ -320,7 +306,7 @@ bool gsConsistentCrisfieldConstraint<T>::predict(gsStepContext<T> & ctx, const g
     }
     else
     {
-        const T sPrev = ctx.prev.stepSize;
+        const T sPrev = ctx.prev.length;
         ctx.deltaL = 1./sPrev*(ctx.prev.DeltaL);
         ctx.deltaU = 1./sPrev*(ctx.prev.DeltaU);
         if (!m_phiUser && !m_phi0Set)

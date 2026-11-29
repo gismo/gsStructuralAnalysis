@@ -678,6 +678,13 @@ SUITE(gsStaticSolver_test)                 // The suite should have the same nam
         gsInfo << "StaticFacade DR: discarded update " << DRM.update().norm() << "\n";
     }
 
+    // A failed solve does not commit, for gsStaticNewton and for gsStaticDR. Both
+    // use the decoupled cubic springs StaticFacadeSprings from the non-zero start
+    // U0 = (0.3, -0.2, 0.1). With tolF = tolU (and tolE for the DR) = 1e-14 the
+    // solve cannot converge within maxIt (2 for Newton, 3 for DR), so it must end
+    // NotConverged with a non-zero discarded update() while solution() stays
+    // exactly U0. The reference is U0 itself, compared exactly. Newton with looser
+    // tolerances then converges to a spring residual below 1e-8.
     TEST(StaticFacade_NoCommit_nonzero_state)
     {
         staticFacadeNewtonNoCommit<gsStaticNewton<real_t> >();
@@ -807,6 +814,15 @@ SUITE(gsStaticSolver_test)                 // The suite should have the same nam
         gsInfo << "StaticFacade ControlDisplacement: up to " << maxIt << " updates per step, lambda " << L3 << "\n";
     }
 
+    // gsControlDisplacement on the three-spring chain StaticFacadeChain (a
+    // nonlinear Dirichlet ramp) equals a gsContinuationDriver with a
+    // gsLoadConstraint and the same gate. Over three steps dL = 0.1, lambda and
+    // the iteration count are compared exactly and the displacements bitwise,
+    // since the facade is that driver. At lambda = 0.3 the three spring forces
+    // agree to 1e-6 relative, the residual tolerance of the gate
+    // (staticFacadeGate(rt, 1e-6, 25)). Under an unreachable gate (1e-14, at
+    // most 1 update) a step returns NotConverged and leaves lambda and U bitwise
+    // unchanged.
     TEST(StaticFacade_ControlDisplacement_matches_driver)
     {
         staticFacadeControlDisplacement();

@@ -93,9 +93,8 @@ void gsAPALM<T>::initialize()
   // Initialize solutions
   if (m_starts.size()==0)
   {
-    T L0;
-    gsVector<T> U0 = m_ALM->solutionU();
-    L0 = 0.0;
+    const gsVector<T> U0 = m_ALM->solutionU();
+    const T L0 = m_ALM->solutionL();
     this->_initStart(U0,L0,m_ALM->getLength());
   }
 }

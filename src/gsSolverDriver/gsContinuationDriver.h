@@ -136,7 +136,7 @@ namespace gismo
    constraints keep their own secant in gsStepContext::prev, which the driver
    never invalidates on a retry.
 
-   <b>Pure step.</b> The overload step(from, hist, ds, to, histOut) imports
+   <b>Pure step.</b> The overload step(from, hist, length, to, histOut) imports
    @a from into the state space, runs one attempt without retries and exports
    the result. "Pure" means that the driver's own members (lambda, history,
    controller, secant flag, report) are unchanged; the committed state of the
@@ -189,7 +189,7 @@ public:
     typedef std::function<void(const gsStepEvent<T> &)>              Observer_t;
     /// Pre-step hook: receives the committed lambda and the step of this
     /// attempt, which it may resize (for this attempt only)
-    typedef std::function<gsHookDecision(T lambda, T & stepSize)>    PreStep_t;
+    typedef std::function<gsHookDecision(T lambda, T & length)>      PreStep_t;
     /// Post-iteration hook: called after every corrector update and its test
     typedef std::function<gsHookDecision(const gsStepContext<T> &)>  PostIteration_t;
 
@@ -272,7 +272,7 @@ public:
     gsStatus solve(T lambdaEnd);
 
     /**
-       @brief Pure step: one attempt from @a from with step size @a ds.
+       @brief Pure step: one attempt from @a from with step length @a length.
 
        Needs a copyable state space. The committed state of the space is set
        to @a from, the attempt is run once (no retry, no controller call), and
@@ -288,14 +288,14 @@ public:
 
        @param[in] from start point (exported coordinates, lambda)
        @param[in] hist step history of @a from
-       @param[in] ds step size of this step
+       @param[in] length step length of this step
        @param[out] to new point
        @param[out] histOut new step history
        @param[out] report optional report
 
        Cost: one attempt (see the class doc) plus O(n) for the import and export.
     */
-    gsStatus step(const gsPathPoint<T> & from, const gsStepHistory<T> & hist, T ds,
+    gsStatus step(const gsPathPoint<T> & from, const gsStepHistory<T> & hist, T length,
                   gsPathPoint<T> & to, gsStepHistory<T> & histOut,
                   gsSolverReport * report = NULL) const;
 
@@ -397,7 +397,7 @@ private:
     gsContinuationDriver & operator=(const gsContinuationDriver &);
 
     gsStatus _step(bool clampToEnd, T lambdaEnd);
-    gsStatus _attempt(gsStepContext<T> & ctx, T s, bool useSecant, bool useSlot = false) const;
+    gsStatus _attempt(gsStepContext<T> & ctx, T length, bool useSecant, bool useSlot = false) const;
     gsStatus _fail(gsStepContext<T> & ctx, gsStatus st, gsDriverOp op, const std::string & note) const;
     void _emit(typename gsStepEvent<T>::Kind kind, const gsStepContext<T> & ctx) const;
     bool _evaluate(gsStepContext<T> & ctx, index_t n) const;

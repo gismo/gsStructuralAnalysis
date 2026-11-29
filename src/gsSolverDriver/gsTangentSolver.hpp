@@ -144,13 +144,14 @@ bool gsTangentSolver<T>::solve(const gsVector<T> & b, gsVector<T> & x) const
 
     if (m_equilibrate)
     {
-        gsMatrix<T> rhs = m_d.asDiagonal() * b;
-        gsMatrix<T> y = m_solver->solve(rhs);
+        m_rhs = m_d.asDiagonal() * b;
+        const gsMatrix<T> y = m_solver->solve(m_rhs);
         x = m_d.asDiagonal() * y.col(0);
     }
     else
     {
-        gsMatrix<T> y = m_solver->solve(b);
+        m_rhs = b;
+        const gsMatrix<T> y = m_solver->solve(m_rhs);
         x = y.col(0);
     }
     return m_checkFinite ? x.allFinite() : true;

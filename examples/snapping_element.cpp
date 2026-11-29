@@ -280,6 +280,7 @@ int main(int argc, char *argv[])
     arcLength->options().setInt("AdaptiveIterations",5);
     arcLength->options().setReal("Perturbation",tau);
     arcLength->options().setReal("Tol",tol);
+    // --tolscale scales TolU and TolF, to tighten or perturb the convergence tolerances
     arcLength->options().setReal("TolU",tolU*tolScale);
     arcLength->options().setReal("TolF",tolF*tolScale);
     arcLength->options().setInt("MaxIter",maxit);
@@ -338,6 +339,7 @@ int main(int argc, char *argv[])
         file.close();
     }
 
+    // Optional trajectory CSV (--csv): one row per accepted step, to compare runs step by step
     std::ofstream csvStream;
     if (!csvFile.empty())
     {
@@ -352,6 +354,7 @@ int main(int argc, char *argv[])
 
         gsInfo<<"Load step "<< k<<"\n";
         gsStatus status = arcLength->step();
+        // Read now: computeSingularPoint below reuses the iteration counter
         index_t csvIts = arcLength->numIterations();
 
         if (status==gsStatus::NotConverged || status==gsStatus::AssemblyError)

@@ -66,6 +66,8 @@ SUITE(gsALMSolver_test)
 {
     using namespace gismo::stage0;
 
+    namespace
+    {
     /// A recorded step together with the apex deflection w = U[0] and the
     /// load factor the step aimed at (previous lambda plus the arc length;
     /// for load control the target of the load increment)
@@ -206,9 +208,9 @@ SUITE(gsALMSolver_test)
         return m;
     }
 
-    static bool t1PrintMode() { return std::getenv("GSSA_STAGE0_PRINT") != nullptr; }
+    bool t1PrintMode() { return std::getenv("GSSA_STAGE0_PRINT") != nullptr; }
 
-    static const char * t1StatusName(const gsStatus s)
+    const char * t1StatusName(const gsStatus s)
     {
         switch (s)
         {
@@ -221,7 +223,7 @@ SUITE(gsALMSolver_test)
         }
     }
 
-    static index_t t1CountBoundary(const std::vector<T1Rec> & rec, size_t n)
+    index_t t1CountBoundary(const std::vector<T1Rec> & rec, size_t n)
     {
         index_t b = 0;
         for (size_t i = 0; i < rec.size() && i < n; ++i)
@@ -231,7 +233,7 @@ SUITE(gsALMSolver_test)
 
     /// True when a successful step beyond the limit point has a lower load
     /// factor than its predecessor
-    static bool t1PassedLimit(const std::vector<T1Rec> & rec, const real_t wLimit)
+    bool t1PassedLimit(const std::vector<T1Rec> & rec, const real_t wLimit)
     {
         for (size_t i = 1; i < rec.size(); ++i)
             if (rec[i].step.status == gsStatus::Success && rec[i].w > wLimit
@@ -241,8 +243,8 @@ SUITE(gsALMSolver_test)
     }
 
     /// Prints the recording and its gating data as ready-to-paste initialisers
-    static void t1Print(const std::string & name, const T1Params & p, const bool adaptive,
-                        const bool quasi, const T1Marked & m)
+    void t1Print(const std::string & name, const T1Params & p, const bool adaptive,
+                 const bool quasi, const T1Marked & m)
     {
         const std::vector<T1Rec> & rec = m.rec;
         char buf[512];
@@ -350,7 +352,23 @@ SUITE(gsALMSolver_test)
                 CHECK_EQUAL(ref[i].iterations, rec[i].step.iterations);
         }
     }
+    } // anonymous namespace
 
+    /// The closed forms of gsStage0Truss agree with each other: the residual
+    /// vanishes at path points U(w) for w in {0.1, w*, 0.8, 1.5}, the analytic
+    /// tangent K matches a central difference of the residual, lambda_max =
+    /// lambda(w*) and f'(w*) = 0. Every other T1 check builds on these.
+    /// The reference is the analytic truss (gsStage0Truss.h). The tolerances are
+    /// margins over round-off at the defaults, where all terms are O(1-10).
+    /// 1e-12 on |R|: the residual is zero in exact arithmetic, only round-off
+    /// (about 1e-15) remains. The finite-difference check uses step eps = 1e-6
+    /// and tolerance 1e-6: f is a cubic, so the central-difference truncation
+    /// error is eps^2 c, about 2.6e-12, and the cancellation error is about
+    /// eps_mach |R| / eps, about 1e-10. 1e-14 on lambda_max - lambda(w*): two
+    /// closed forms of the same number 1, a few ulp apart. 1e-12 on f'(w*):
+    /// c(3w^2 - 6hw + 2h^2) cancels terms of size 2c (about 5) to zero, so
+    /// round-off is about 1e-15. The load factor 0.3 in the finite-difference
+    /// loop does not matter: R is affine in lambda and K does not depend on it.
     TEST(T1_truss_selfcheck)
     {
         const gsStage0Truss<real_t> truss;
@@ -386,6 +404,19 @@ SUITE(gsALMSolver_test)
         CHECK_CLOSE(0.0, truss.dfint(truss.wLimit()), 1e-12);
     }
 
+    /// The per-step trajectory (status, lambda, |U|, iterations) of the load
+    /// control preset matches its recording for all four (AdaptiveLength,
+    /// Quasi) combinations; see t1Gate. The reference is
+    /// gsStage0TrussReferences.h, recorded 2026-10-03 with GSSA_STAGE0_PRINT at
+    /// gsStructuralAnalysis b5ec853. The final rows of the A0_Q1 and A1_Q0
+    /// recordings were re-recorded on 2026-10-05 under the MaxIter and
+    /// ConstraintTol semantics, so those rows are self-referential.
+    /// Tolerances: lambda and |U| to 1e-8 relative to max(|ref|, 1); the
+    /// reason is the T1_tol documentation in gsStage0TrussReferences.h: a flipped
+    /// iteration count moves a step by about one last Newton correction at
+    /// TolF = TolU = 1e-10, which stays below 1e-8. Status is exact. Iterations
+    /// are exact except on boundary steps, i.e. steps whose count differs
+    /// between the runs at tolerance scales 0.7, 1 and 1.4 (see t1RunMarked).
     TEST(T1_LoadControl_reference)
     {
         UNITTEST_TIME_CONSTRAINT(1000);
@@ -395,6 +426,15 @@ SUITE(gsALMSolver_test)
         t1Gate<gsALMLoadControl<real_t> >("T1_LoadControl_A1_Q1", T1_LoadControl_A1_Q1, T1_LoadControl_A1_Q1_meta, LoadControl, true,  true);
     }
 
+    /// The per-step trajectory (status, lambda, |U|, iterations) of the Riks
+    /// preset matches its recording for all four (AdaptiveLength, Quasi)
+    /// combinations; see t1Gate. The reference is gsStage0TrussReferences.h
+    /// (block above T1_Riks_A0_Q0), recorded 2026-10-05 with GSSA_STAGE0_PRINT.
+    /// Tolerances: lambda and |U| to 1e-8 relative to max(|ref|, 1),
+    /// because a flipped iteration count moves a step by about one last Newton
+    /// correction at TolF = TolU = 1e-10, below 1e-8 (T1_tol documentation in
+    /// gsStage0TrussReferences.h). Status is exact; iterations are exact except
+    /// on boundary steps (see t1RunMarked).
     TEST(T1_Riks_reference)
     {
         UNITTEST_TIME_CONSTRAINT(1000);
@@ -404,6 +444,15 @@ SUITE(gsALMSolver_test)
         t1Gate<gsALMRiks<real_t> >("T1_Riks_A1_Q1", T1_Riks_A1_Q1, T1_Riks_A1_Q1_meta, Riks, true,  true);
     }
 
+    /// The per-step trajectory (status, lambda, |U|, iterations) of the
+    /// Crisfield preset matches its recording for all four (AdaptiveLength,
+    /// Quasi) combinations; see t1Gate. The reference is
+    /// gsStage0TrussReferences.h, recorded 2026-10-03 with GSSA_STAGE0_PRINT at
+    /// gsStructuralAnalysis b5ec853. Tolerances: lambda and |U| to 1e-8 relative
+    /// to max(|ref|, 1), because a flipped iteration count moves a step by
+    /// about one last Newton correction at TolF = TolU = 1e-10, below 1e-8
+    /// (T1_tol documentation in gsStage0TrussReferences.h). Status is exact;
+    /// iterations are exact except on boundary steps (see t1RunMarked).
     TEST(T1_Crisfield_reference)
     {
         UNITTEST_TIME_CONSTRAINT(1000);
@@ -413,6 +462,16 @@ SUITE(gsALMSolver_test)
         t1Gate<gsALMCrisfield<real_t> >("T1_Crisfield_A1_Q1", T1_Crisfield_A1_Q1, T1_Crisfield_A1_Q1_meta, Crisfield, true,  true);
     }
 
+    /// The per-step trajectory (status, lambda, |U|, iterations) of the
+    /// consistent Crisfield preset matches its recording for all four
+    /// (AdaptiveLength, Quasi) combinations; see t1Gate. The reference is
+    /// gsStage0TrussReferences.h (block above T1_ConsistentCrisfield_A0_Q0),
+    /// recorded 2026-10-06 with GSSA_STAGE0_PRINT, with the automatic scaling
+    /// phi frozen at its first-step value. Tolerances: lambda and |U| to 1e-8
+    /// relative to max(|ref|, 1), because a flipped iteration count moves a step by
+    /// about one last Newton correction at TolF = TolU = 1e-10, below 1e-8
+    /// (T1_tol documentation in gsStage0TrussReferences.h). Status is exact;
+    /// iterations are exact except on boundary steps (see t1RunMarked).
     TEST(T1_ConsistentCrisfield_reference)
     {
         UNITTEST_TIME_CONSTRAINT(1000);
@@ -422,6 +481,8 @@ SUITE(gsALMSolver_test)
         t1Gate<gsALMConsistentCrisfield<real_t> >("T1_ConsistentCrisfield_A1_Q1", T1_ConsistentCrisfield_A1_Q1, T1_ConsistentCrisfield_A1_Q1_meta, ConsistentCrisfield, true,  true);
     }
 
+    namespace
+    {
     /// Steps a fresh non-adaptive, non-quasi solver of type S through a
     /// trajectory and checks that every step is Success and lies on the
     /// analytic equilibrium path
@@ -485,12 +546,27 @@ SUITE(gsALMSolver_test)
         }
         CHECK(crossed);
     }
+    } // anonymous namespace
 
+    /// Negative control: load control cannot pass the limit point. Steps whose
+    /// target is below lambda_max succeed on the path; the first target above
+    /// lambda_max either fails and leaves the state unchanged, or converges
+    /// onto the far stable branch (see t1LoadControlLimit). The reference is
+    /// the analytic truss (lambda(w), lambda_max). On the path means
+    /// |lambda - f(w)| <= 3 T1_tol max(1, |lambda|): a margin of 3 over the
+    /// residual level TolF = T1_tol = 1e-10 at which the step was accepted
+    /// (lambda - f(w) is the sum of the two residual components). The test
+    /// jump > 0.5 on the apex deflection is a margin: the far stable branch
+    /// returns to lambda_max at w = h(1 + 2/sqrt(3)), about 2.15, against
+    /// w* of about 0.42, so a converged crossing step moves w by well over 0.5,
+    /// while a step that stays on the near branch moves w by much less.
     TEST(T1_LoadControl_fails_at_limit_point)
     {
         t1LoadControlLimit<gsALMLoadControl<real_t> >();
     }
 
+    namespace
+    {
     /// Riks/Crisfield-type solvers pass the limit point: all steps succeed, lie
     /// on the path, reach lambda_max and later have a decreasing lambda
     template<class S>
@@ -504,17 +580,34 @@ SUITE(gsALMSolver_test)
         CHECK(Lmax >= 0.98*truss.lambdaMax());
         CHECK(t1PassedLimit(rec, truss.wLimit()));
     }
+    } // anonymous namespace
 
+    /// The Riks preset passes the limit point: every step succeeds and lies on
+    /// the path, lambda reaches 0.98 lambda_max, and a later step beyond w* has
+    /// a lower lambda (see t1PassesLimit). The reference is the analytic truss.
+    /// On-path tolerance 3 T1_tol max(1, |lambda|): a margin of 3 over the
+    /// TolF = T1_tol = 1e-10 residual level the steps are accepted at. The
+    /// factor 0.98 is a margin: at arc length 0.05 the recorded A0_Q0 run peaks
+    /// at lambda = 0.9984 (gsStage0TrussReferences.h), against lambda_max = 1.
     TEST(T1_Riks_passes_limit_point)
     {
         t1PassesLimit<gsALMRiks<real_t> >(Riks);
     }
 
+    /// The Crisfield preset passes the limit point: every step succeeds and
+    /// lies on the path, lambda reaches 0.98 lambda_max, and a later step beyond
+    /// w* has a lower lambda (see t1PassesLimit). The reference is the analytic
+    /// truss. On-path tolerance 3 T1_tol max(1, |lambda|): a margin of 3 over
+    /// the TolF = T1_tol = 1e-10 residual level the steps are accepted at. The
+    /// factor 0.98 is a margin: at arc length 0.05 the recorded A0_Q0 run peaks
+    /// at lambda = 0.9986 (gsStage0TrussReferences.h), against lambda_max = 1.
     TEST(T1_Crisfield_passes_limit_point)
     {
         t1PassesLimit<gsALMCrisfield<real_t> >(Crisfield);
     }
 
+    namespace
+    {
     /// Consistent Crisfield solver exposing its scaling factor phi
     class T1CCProbe : public gsALMConsistentCrisfield<real_t>
     {
@@ -555,7 +648,17 @@ SUITE(gsALMSolver_test)
         CHECK(Lmax >= 0.98*truss.lambdaMax());
         CHECK(t1PassedLimit(rec, truss.wLimit()));
     }
+    } // anonymous namespace
 
+    /// The consistent Crisfield preset passes the limit point: ds = 0.1 with
+    /// full Newton and ds = 0.05 with Quasi, 40 steps each, all succeed (see
+    /// t1PassesLimitAt). The on-path check applies to the full-Newton run only,
+    /// as t1RunOnPathAt states. The reference is the analytic truss; the
+    /// tolerances 3 T1_tol max(1, |lambda|) and 0.98 lambda_max are margins over
+    /// the acceptance residual level TolF = T1_tol = 1e-10 and, as for the other
+    /// arc-length presets, over the peak lambda of a run at arc length 0.05
+    /// (the recorded A0_Q0 runs of Riks and Crisfield peak at 0.9984 and
+    /// 0.9986, against lambda_max = 1).
     TEST(T1_ConsistentCrisfield_passes_limit_point)
     {
         UNITTEST_TIME_CONSTRAINT(1000);
@@ -563,8 +666,10 @@ SUITE(gsALMSolver_test)
         t1PassesLimitAt<gsALMConsistentCrisfield<real_t> >(0.05, 40, true);
     }
 
+    namespace
+    {
     /// Tangent ratio |u_t|/|F| with u_t = K(U)^{-1} F, from a dense solve
-    static real_t t1TangentPhi(const gsStage0Truss<real_t> & truss, const gsVector<real_t> & F, const gsVector<real_t> & U)
+    real_t t1TangentPhi(const gsStage0Truss<real_t> & truss, const gsVector<real_t> & F, const gsVector<real_t> & U)
     {
         gsSparseMatrix<real_t> K;
         truss.jacobian()(U, K);
@@ -572,6 +677,7 @@ SUITE(gsALMSolver_test)
         const gsVector<real_t> ut = Kd.partialPivLu().solve(F);
         return std::sqrt(ut.squaredNorm() / F.squaredNorm());
     }
+    } // anonymous namespace
 
     /// With automatic scaling, phi is one constant per run: the tangent ratio
     /// |u_t|/|F| at the start point, whatever the step does afterwards
@@ -879,12 +985,16 @@ SUITE(gsALMSolver_test)
         for (index_t k = 0; k < 40; ++k)
         {
             const gsStatus st = solver.step();
+            // The user Scaling is passed unchanged to the constraint and never
+            // recomputed; 0.5 is exactly representable.
             CHECK_EQUAL(real_t(0.5), solver.phi());
             if (st != gsStatus::Success)
                 break;
         }
     }
 
+    namespace
+    {
     /// Truss, its operators and a solver of type S for the acceptance-gate
     /// tests. A \a scaling > 0 sets "Scaling" (only Crisfield and consistent
     /// Crisfield have this option); a \a constraintTol >= 0 sets "ConstraintTol".
@@ -924,7 +1034,7 @@ SUITE(gsALMSolver_test)
     /// |g|/s^2 of the path constraint of \a preset, evaluated from the accepted
     /// increment (DU, DL) and the arc length s. Scaling is 1 for Crisfield and
     /// consistent Crisfield; Riks uses phi = 1/numDof = 1/2 on the 2-dof truss.
-    static real_t gateResidual(const T1Preset preset, const real_t s, const gsVector<real_t> & DU, const real_t DL)
+    real_t gateResidual(const T1Preset preset, const real_t s, const gsVector<real_t> & DU, const real_t DL)
     {
         switch (preset)
         {
@@ -958,27 +1068,55 @@ SUITE(gsALMSolver_test)
             CHECK(g2 < 1e-6);
         }
     }
+    } // anonymous namespace
 
+    /// The acceptance gate enforces the path constraint by itself, for load
+    /// control. With TolF = TolU = 10 every finite iterate passes the residue
+    /// tests, yet each of three accepted steps satisfies |g|/s^2 < 1e-6 (see
+    /// gateHolds). The reference is the closed form of the constraint in
+    /// gateResidual: |DL/s - 1| for load control. 1e-6 is the default
+    /// ConstraintTol of gsALMBase; the step length 0.07 is the load increment
+    /// of t1Params.
     TEST(ALMGate_LoadControl)
     {
         gateHolds<gsALMLoadControl<real_t> >(LoadControl, "ALMGate_LoadControl", 0.07, -1);
     }
 
+    /// The acceptance gate enforces the path constraint by itself, for Riks.
+    /// With TolF = TolU = 10 every finite iterate passes the residue tests, yet
+    /// each of three accepted steps satisfies |g|/s^2 < 1e-6 (see gateHolds).
+    /// The reference is the closed form of the constraint in gateResidual, with
+    /// phi = 1/numDof = 1/2 on the 2-dof truss. 1e-6 is the default
+    /// ConstraintTol of gsALMBase; the arc length 0.05 is that of t1Params.
     TEST(ALMGate_Riks)
     {
         gateHolds<gsALMRiks<real_t> >(Riks, "ALMGate_Riks", 0.05, -1);
     }
 
+    /// The acceptance gate enforces the path constraint by itself, for
+    /// Crisfield. With TolF = TolU = 10 every finite iterate passes the residue
+    /// tests, yet each of three accepted steps satisfies |g|/s^2 < 1e-6 (see
+    /// gateHolds). The reference is the closed form of the constraint in
+    /// gateResidual, with Scaling = 1. 1e-6 is the default ConstraintTol of
+    /// gsALMBase; the arc length 0.05 is that of t1Params.
     TEST(ALMGate_Crisfield)
     {
         gateHolds<gsALMCrisfield<real_t> >(Crisfield, "ALMGate_Crisfield", 0.05, 1);
     }
 
+    /// The acceptance gate enforces the path constraint by itself, for
+    /// consistent Crisfield. With TolF = TolU = 10 every finite iterate passes
+    /// the residue tests, yet each of three accepted steps satisfies |g|/s^2 <
+    /// 1e-6 (see gateHolds). The reference is the closed form of the constraint
+    /// in gateResidual, with Scaling = 1. 1e-6 is the default ConstraintTol of
+    /// gsALMBase; the arc length 0.05 is that of t1Params.
     TEST(ALMGate_ConsistentCrisfield)
     {
         gateHolds<gsALMConsistentCrisfield<real_t> >(ConsistentCrisfield, "ALMGate_ConsistentCrisfield", 0.05, 1);
     }
 
+    namespace
+    {
     /// With TolF = TolU = 0 the strict residue test never holds, so a step
     /// must run exactly MaxIter corrector iterations and report NotConverged.
     template<class S>
@@ -993,33 +1131,94 @@ SUITE(gsALMSolver_test)
         }
     }
 
+    /// A negative MaxIter counts as 0: setOptions() and applyOptions() accept it,
+    /// and a step then runs no corrector iteration and reports NotConverged.
+    template<class S>
+    void maxIterNegative(const real_t ds)
+    {
+        bool threw = false;
+        try
+        {
+            GateSetup<S> setup(ds, T1_tol, -1);
+            setup.solver.options().setInt("MaxIter", -3);
+            setup.solver.applyOptions();
+            CHECK(setup.solver.step() == gsStatus::NotConverged);
+            CHECK_EQUAL(0, setup.solver.numIterations());
+        }
+        catch (const std::exception &) { threw = true; }
+        CHECK(!threw);
+    }
+    } // anonymous namespace
+
+    /// MaxIter is the number of corrector iterations: with TolF = TolU = 0 no
+    /// step converges, so a step of load control runs exactly MaxIter in {1, 5}
+    /// iterations and reports NotConverged (see maxIterIsIterationCount). The
+    /// reference is the documented meaning of the "MaxIter" option (gsALMBase).
+    /// The integer counts are compared exactly.
     TEST(ALMMaxIter_LoadControl)
     {
         maxIterIsIterationCount<gsALMLoadControl<real_t> >(0.07);
     }
 
+    /// MaxIter is the number of corrector iterations: with TolF = TolU = 0 no
+    /// step converges, so a Riks step runs exactly MaxIter in {1, 5}
+    /// iterations and reports NotConverged (see maxIterIsIterationCount). The
+    /// reference is the documented meaning of the "MaxIter" option (gsALMBase).
+    /// The integer counts are compared exactly.
     TEST(ALMMaxIter_Riks)
     {
         maxIterIsIterationCount<gsALMRiks<real_t> >(0.05);
     }
 
+    /// MaxIter is the number of corrector iterations: with TolF = TolU = 0 no
+    /// step converges, so a Crisfield step runs exactly MaxIter in {1, 5}
+    /// iterations and reports NotConverged (see maxIterIsIterationCount). The
+    /// reference is the documented meaning of the "MaxIter" option (gsALMBase).
+    /// The integer counts are compared exactly.
     TEST(ALMMaxIter_Crisfield)
     {
         maxIterIsIterationCount<gsALMCrisfield<real_t> >(0.05);
     }
 
+    /// MaxIter is the number of corrector iterations: with TolF = TolU = 0 no
+    /// step converges, so a consistent Crisfield step runs exactly MaxIter in
+    /// {1, 5} iterations and reports NotConverged (see
+    /// maxIterIsIterationCount). The reference is the documented meaning of the
+    /// "MaxIter" option (gsALMBase). The integer counts are compared exactly.
     TEST(ALMMaxIter_ConsistentCrisfield)
     {
         maxIterIsIterationCount<gsALMConsistentCrisfield<real_t> >(0.05);
     }
 
+    /// A negative MaxIter counts as 0, for all four presets: it goes through
+    /// setOptions() and applyOptions() without throwing, and step() then
+    /// returns NotConverged after 0 iterations (see maxIterNegative). The
+    /// reference is the documented semantics of the "MaxIter" option in
+    /// gsALMBase ("a negative value counts as 0"), the same clamp the Newmark
+    /// facade applies. No tolerance: the iteration count is an integer.
+    TEST(ALMMaxIter_negative_counts_as_zero)
+    {
+        maxIterNegative<gsALMLoadControl<real_t> >(0.07);
+        maxIterNegative<gsALMRiks<real_t> >(0.05);
+        maxIterNegative<gsALMCrisfield<real_t> >(0.05);
+        maxIterNegative<gsALMConsistentCrisfield<real_t> >(0.05);
+    }
+
+    namespace
+    {
     template<class S>
     void constraintTolDefault(const real_t ds)
     {
         GateSetup<S> setup(ds, 1e-3, 100);
+        // The option is never set here, so getReal returns the stored default,
+        // the same literal 1e-6 as in gsALMBase.
         CHECK_EQUAL(1e-6, setup.solver.options().getReal("ConstraintTol"));
     }
+    } // anonymous namespace
 
+    /// Every preset inherits the ConstraintTol default 1e-6 from gsALMBase (see
+    /// constraintTolDefault). The reference is the gsALMBase option default;
+    /// the comparison is exact.
     TEST(ALMGate_ConstraintTol_default)
     {
         constraintTolDefault<gsALMLoadControl<real_t> >(0.07);
@@ -1076,6 +1275,8 @@ SUITE(gsALMSolver_test)
         CHECK_CLOSE(ds * ds, g, 1e-8 * ds * ds);
     }
 
+    namespace
+    {
     /// One converged step of a stability run: apex deflection, analytic
     /// stability sign from f'(w), and what the solver reports
     struct StabRec
@@ -1095,7 +1296,7 @@ SUITE(gsALMSolver_test)
     /// between the limit point w* = 1 - 1/sqrt(3) and the second critical point
     /// w2 = 1 + 1/sqrt(3), so the window contains exactly one stability change.
     /// \a initStability receives solver.stability() after initialize() (U = 0).
-    static std::vector<StabRec> stabRun(index_t bifMethod, index_t & initStability)
+    std::vector<StabRec> stabRun(index_t bifMethod, index_t & initStability)
     {
         typedef gsStructuralAnalysisOps<real_t>::Jacobian_t   Jacobian_t;
         typedef gsStructuralAnalysisOps<real_t>::ALResidual_t ALResidual_t;
@@ -1140,7 +1341,7 @@ SUITE(gsALMSolver_test)
         return rec;
     }
 
-    static void stabSignCheck(index_t bifMethod, const char * name)
+    void stabSignCheck(index_t bifMethod, const char * name)
     {
         index_t init = 0;
         const std::vector<StabRec> rec = stabRun(bifMethod, init);
@@ -1150,7 +1351,7 @@ SUITE(gsALMSolver_test)
         gsInfo << name << ": sign checks " << rec.size() + 1 << "\n";
     }
 
-    static void stabChangeCheck(index_t bifMethod)
+    void stabChangeCheck(index_t bifMethod)
     {
         index_t init = 0;
         const std::vector<StabRec> rec = stabRun(bifMethod, init);
@@ -1181,27 +1382,58 @@ SUITE(gsALMSolver_test)
         CHECK_EQUAL(1, nFired);
         CHECK_EQUAL(jExpected, jFired);
     }
+    } // anonymous namespace
 
+    /// At U = 0 and at every converged Riks point up to w > 1, the stability
+    /// sign reported for BifurcationMethod Eigenvalue equals the analytic sign
+    /// of f'(w) (see stabRun, stabSignCheck). The reference is the analytic
+    /// truss: K is positive definite iff f'(w) > 0, since det K = k f'(w) and
+    /// the first pivot f' + k is positive. The integer signs are compared
+    /// exactly.
     TEST(StabilitySign_Riks_Eigenvalue)
     {
         stabSignCheck(gsALMBase<real_t>::bifmethod::Eigenvalue, "StabilitySign_Riks_Eigenvalue");
     }
 
+    /// At U = 0 and at every converged Riks point up to w > 1, the stability
+    /// sign reported for BifurcationMethod Determinant equals the analytic sign
+    /// of f'(w) (see stabRun, stabSignCheck). The reference is the analytic
+    /// truss: K is positive definite iff f'(w) > 0, since det K = k f'(w) and
+    /// the first pivot f' + k is positive. The integer signs are compared
+    /// exactly.
     TEST(StabilitySign_Riks_Determinant)
     {
         stabSignCheck(gsALMBase<real_t>::bifmethod::Determinant, "StabilitySign_Riks_Determinant");
     }
 
+    /// Between w = 0 and w > 1 (a window that holds only the limit point w*;
+    /// the second critical point is w2 = 1 + 1/sqrt(3)) exactly one stability
+    /// change is reported with BifurcationMethod Eigenvalue, at the step where
+    /// the analytic sign of f' flips, and the indicator sign matches the
+    /// analytic sign as well. At least 3 stable and 3 unstable points make the
+    /// check non-vacuous (see stabChangeCheck). The reference is the analytic
+    /// truss. The test |f'(w)| > 1e-6 is a margin that keeps every sampled
+    /// point off the singular point itself, where the sign is undefined.
     TEST(StabilitySign_ChangeOnce_Riks_Eigenvalue)
     {
         stabChangeCheck(gsALMBase<real_t>::bifmethod::Eigenvalue);
     }
 
+    /// Between w = 0 and w > 1 (a window that holds only the limit point w*;
+    /// the second critical point is w2 = 1 + 1/sqrt(3)) exactly one stability
+    /// change is reported with BifurcationMethod Determinant, at the step where
+    /// the analytic sign of f' flips, and the indicator sign matches the
+    /// analytic sign as well. At least 3 stable and 3 unstable points make the
+    /// check non-vacuous (see stabChangeCheck). The reference is the analytic
+    /// truss. The test |f'(w)| > 1e-6 is a margin that keeps every sampled
+    /// point off the singular point itself, where the sign is undefined.
     TEST(StabilitySign_ChangeOnce_Riks_Determinant)
     {
         stabChangeCheck(gsALMBase<real_t>::bifmethod::Determinant);
     }
 
+    namespace
+    {
     /// Runs \a n steps through the base interface; (lambda, |U|) after every
     /// successful step is appended to \a rec
     template<class S>
@@ -1215,6 +1447,7 @@ SUITE(gsALMSolver_test)
             rec.push_back(std::make_pair(b.solutionL(), b.solutionU().norm()));
         }
     }
+    } // anonymous namespace
 
     /// frozenScaling, hasFrozenScaling and setFrozenScaling are virtual on
     /// gsALMBase: consistent Crisfield overrides them, the other presets ignore them
@@ -1228,6 +1461,8 @@ SUITE(gsALMSolver_test)
             T1Setup<gsALMConsistentCrisfield<real_t> > A(0.05, false, false, 1);
             gsALMBase<real_t> & b = A.solver;
             CHECK(!b.hasFrozenScaling());
+            // Before the first step nothing is frozen, and frozenScaling()
+            // returns the literal sentinel 0.
             CHECK_EQUAL(real_t(0), b.frozenScaling());
             CHECK(b.step() == gsStatus::Success);
             p = b.frozenScaling();
@@ -1270,6 +1505,7 @@ SUITE(gsALMSolver_test)
             for (index_t k = 0; k < 3; ++k)
                 CHECK(b.step() == gsStatus::Success);
             CHECK(!b.hasFrozenScaling());
+            // A user scaling is never frozen, so the sentinel 0 stays.
             CHECK_EQUAL(real_t(0), b.frozenScaling());
         }
 
@@ -1281,6 +1517,8 @@ SUITE(gsALMSolver_test)
             gsALMBase<real_t> & bRx = Rx.solver;
             gsALMBase<real_t> & bCx = Cx.solver;
             CHECK(!bRx.hasFrozenScaling());
+            // Riks and Crisfield have no frozen scaling; the gsALMBase default
+            // returns the literal 0.
             CHECK_EQUAL(real_t(0), bRx.frozenScaling());
             CHECK(!bCx.hasFrozenScaling());
             CHECK_EQUAL(real_t(0), bCx.frozenScaling());
@@ -1313,6 +1551,8 @@ SUITE(gsALMSolver_test)
     // Gates of the presets on the continuation driver.
     // ------------------------------------------------------------------
 
+    namespace
+    {
     /// The truss in the driver convention (R = lambda F - F_int, K = dF_int/dU)
     /// on a caller's problem and state space. Every tangent assembly records
     /// its load factor and the working state it sees.
@@ -1392,8 +1632,8 @@ SUITE(gsALMSolver_test)
 
     /// The row gate of the T1 recordings: status exact, lambda and |U| to
     /// 1e-8 (relative to max(|ref|,1)), iterations exact unless the row is a boundary step
-    static void facadeGateRow(const T1Step & ref, const T1Meta & meta,
-                              const gsStatus st, const real_t L, const real_t normU, const index_t it)
+    void facadeGateRow(const T1Step & ref, const T1Meta & meta,
+                       const gsStatus st, const real_t L, const real_t normU, const index_t it)
     {
         CHECK(st == ref.status);
         CHECK_CLOSE(ref.L,     L,     1e-8*math::max(math::abs(ref.L), real_t(1)));
@@ -1481,7 +1721,20 @@ SUITE(gsALMSolver_test)
         CHECK((d - d) == 0);
         CHECK_CLOSE(ref, d, 1e-14*ref);
     }
+    } // anonymous namespace
 
+    /// distance() exists before the first step and equals the closed form of
+    /// each preset's constraint, also with a frozen and with a user scaling.
+    /// After three accepted steps the distance of the increment equals its arc
+    /// length to within the acceptance gate (see facadeDistance and
+    /// facadeDistanceAfterSteps). The reference is the closed form stated in the
+    /// documentation of facadeDistance: |DL| for load control, phi = 1/2 for
+    /// Riks, and for Crisfield and consistent Crisfield the scaling sentinel
+    /// -1, a frozen phi = 0.37 or the user phi = 0.5. The tolerance 1e-14 ref
+    /// is a margin over round-off: the closed form is the same formula as the
+    /// solver's in a different operation order. The tolerance 1e-6 is the
+    /// default ConstraintTol of the acceptance gate (|d^2 - s^2|/s^2, and
+    /// |d - s|/s for load control).
     TEST(Facade_distance_all_presets)
     {
         UNITTEST_TIME_CONSTRAINT(1000);
@@ -1495,6 +1748,8 @@ SUITE(gsALMSolver_test)
 
     // ---- restarting a path piece (APALM) --------------------------------
 
+    namespace
+    {
     /// A fresh solver started with setLength, setSolution, setPrevious (and the
     /// frozen scaling of the run that produced the point) continues a path
     /// exactly like the run that produced it: rows k+1 and k+2 of the recording
@@ -1555,6 +1810,8 @@ SUITE(gsALMSolver_test)
             dL = math::max(dL, math::abs(b.solutionL() - ref[k + j].L));
         }
         if (frozen)
+            // The imposed value is stored by the setter and never recomputed
+            // while frozen.
             CHECK_EQUAL(phi, b.frozenScaling());
 
         // Without the frozen scaling the restarted run freezes its own, taken at the
@@ -1579,7 +1836,20 @@ SUITE(gsALMSolver_test)
             gsInfo << ", first step without the frozen scaling " << dLfree;
         gsInfo << "\n";
     }
+    } // anonymous namespace
 
+    /// A fresh solver restarted with setLength, setSolution and setPrevious (and
+    /// the frozen scaling of the run that produced the point) continues the
+    /// recorded path for two rows. Without the frozen scaling, consistent
+    /// Crisfield freezes its own scaling at the restart point, which differs
+    /// (see facadeApalm). The restart window is k = 4 for load control and k = 22,
+    /// behind the limit point, for the arc-length presets. The reference is rows
+    /// k+1 and k+2 of the A0_Q0 recordings in gsStage0TrussReferences.h, gated
+    /// by the row gate (1e-8 relative, as in t1Gate). The own scaling is
+    /// compared with t1TangentPhi to 1e-10 phi: t1TangentPhi solves K u_t = F
+    /// densely with partial-pivot LU, a different linear solve from the
+    /// solver's, so the two agree to round-off times the conditioning of K at the
+    /// restart point, and 1e-10 is a margin over that.
     TEST(Facade_apalm_sequence)
     {
         UNITTEST_TIME_CONSTRAINT(1000);
@@ -1592,6 +1862,8 @@ SUITE(gsALMSolver_test)
 
     // ---- one factorization per Jacobian ---------------------------------
 
+    namespace
+    {
     /// A preset that exposes its driver
     template<class P>
     class FacadeProbe : public P
@@ -1642,7 +1914,14 @@ SUITE(gsALMSolver_test)
                 facadeFactorizations<W<gsALMConsistentCrisfield<real_t> > >(ConsistentCrisfield, bif, q == 1);
             }
     }
+    } // anonymous namespace
 
+    /// Each Jacobian assembly is followed by exactly one factorization of the
+    /// driver's tangent solver, for all four presets, both BifurcationMethods
+    /// (Determinant, Eigenvalue) and full Newton and Quasi (see
+    /// facadeFactorizations). The reference is a Jacobian functor that counts
+    /// its calls (FacadeSetup) against the driver's numFactorizations(); the
+    /// integer counts are compared exactly.
     TEST(Facade_one_factorization_per_jacobian)
     {
         UNITTEST_TIME_CONSTRAINT(1000);
@@ -1651,6 +1930,8 @@ SUITE(gsALMSolver_test)
 
     // ---- stability at the committed point -------------------------------
 
+    namespace
+    {
     /// After every accepted step the stored indicator and sign equal those of a
     /// fresh evaluation at the committed point, exactly. The stability of the
     /// last Newton iterate's tangent differs from it by ~1e-11 in full Newton
@@ -1733,7 +2014,15 @@ SUITE(gsALMSolver_test)
         gsInfo << "Facade tangent load factor: " << evaluations << " tangents at the committed point, lambda "
                << base.solutionL() << " behind the limit load " << Lmax << "\n";
     }
+    } // anonymous namespace
 
+    /// After every accepted step the stored stability indicator and sign equal a
+    /// fresh evaluation at the committed point, exactly (see facadeStoredFresh:
+    /// a tolerance would miss the difference of about 1e-11 to the last Newton
+    /// iterate). An explicit stability or bifurcation evaluation assembles the
+    /// tangent at (solutionL(), solutionU()) (see facadeTangentLoadFactor). The
+    /// reference is the solver's own fresh evaluation, and the load factor and
+    /// state recorded by FacadeTrussRig. The comparisons are exact by design.
     TEST(Facade_stability_at_committed_point)
     {
         UNITTEST_TIME_CONSTRAINT(1000);
@@ -1748,6 +2037,8 @@ SUITE(gsALMSolver_test)
 
     // ---- stability after switchBranch and setSolution --------------------
 
+    namespace
+    {
     /// After a branch switch the stored stability is unknown: no change is
     /// reported right after the switch, nor by the first step after it, whose
     /// accepted value only seeds the stored one. The premises that make both
@@ -1863,7 +2154,15 @@ SUITE(gsALMSolver_test)
         gsInfo << "Facade setSolution" << (bif == 0 ? " Determinant" : " Eigenvalue")
                << ": change found at step " << j << ", reported again by the first step of the restarted job\n";
     }
+    } // anonymous namespace
 
+    /// After a branch switch the stored stability is unknown: no change is
+    /// reported right after the switch or by the first step after it. The
+    /// premises that make the check able to fail are asserted (see
+    /// facadeSwitchBranch). Run for Riks with BifurcationMethod 0
+    /// (Determinant) and 1 (Eigenvalue). The expectations are behavioural and
+    /// the premises come from the solver's own stability at the recorded
+    /// points; there is no numerical tolerance.
     TEST(Facade_no_change_after_switchBranch)
     {
         UNITTEST_TIME_CONSTRAINT(1000);
@@ -1871,6 +2170,12 @@ SUITE(gsALMSolver_test)
         facadeSwitchBranch<gsALMRiks<real_t> >(1);
     }
 
+    /// setSolution evaluates the stability once at the set point, with one
+    /// Jacobian assembly. A job set back to just before a stability change
+    /// reports the change in its first step (see facadeSetSolution). Run for
+    /// Riks with both BifurcationMethods. The change step is found by the same
+    /// solver's own run; the comparisons are exact (one assembly, and the
+    /// stored value equals a fresh one).
     TEST(Facade_setSolution_evaluates_stability)
     {
         UNITTEST_TIME_CONSTRAINT(1000);
@@ -1880,6 +2185,8 @@ SUITE(gsALMSolver_test)
 
     // ---- frozen scaling of consistent Crisfield --------------------------
 
+    namespace
+    {
     /// initialize() starts a new run and forgets a frozen scaling, also one set
     /// before it, so the run freezes its own at its first step; the setter
     /// rejects values that are not positive and finite
@@ -1893,9 +2200,12 @@ SUITE(gsALMSolver_test)
         b.setFrozenScaling(q);
         b.applyOptions();
         CHECK(b.hasFrozenScaling());
+        // applyOptions() does not reset the frozen scaling, so the getter
+        // returns the stored setter value.
         CHECK_EQUAL(q, b.frozenScaling());
         b.initialize();
         CHECK(!b.hasFrozenScaling());
+        // initialize() resets the frozen scaling to the literal 0.
         CHECK_EQUAL(real_t(0), b.frozenScaling());
         CHECK(b.step() == gsStatus::Success);
         CHECK_CLOSE(phi0, b.frozenScaling(), 1e-10*phi0);
@@ -1912,7 +2222,15 @@ SUITE(gsALMSolver_test)
         CHECK_THROW(c.setFrozenScaling(std::numeric_limits<real_t>::infinity()), std::runtime_error);
         CHECK(!c.hasFrozenScaling());
     }
+    } // anonymous namespace
 
+    /// applyOptions() keeps an imposed frozen scaling and initialize() drops it
+    /// (also one set before it), so the run freezes its own at the first step;
+    /// the setter rejects values that are zero, negative or non-finite (see
+    /// facadeFrozenScalingReset). The reference for the own scaling is
+    /// t1TangentPhi at U = 0 (the dense tangent ratio |K^-1 F|/|F|), compared to
+    /// 1e-10 phi0: a margin over round-off times the conditioning of K, since
+    /// t1TangentPhi uses a different linear solve from the solver's.
     TEST(Facade_CC_frozen_scaling_reset_and_guards)
     {
         UNITTEST_TIME_CONSTRAINT(1000);
@@ -1921,6 +2239,8 @@ SUITE(gsALMSolver_test)
 
     // ---- fallback roots of the Crisfield constraint ----------------------
 
+    namespace
+    {
     /// Crisfield preset that exposes the root counters of its constraint
     class FacadeCris : public gsALMCrisfield<real_t>
     {
@@ -1958,7 +2278,7 @@ SUITE(gsALMSolver_test)
     };
 
     /// |g|/s^2 of the accepted increment of the last step
-    static real_t facadeConstraintResidual(gsALMBase<real_t> & b)
+    real_t facadeConstraintResidual(gsALMBase<real_t> & b)
     {
         const real_t s = b.getLength();
         const real_t d = b.distance(b.solutionDU(), b.solutionDL());
@@ -1982,6 +2302,9 @@ SUITE(gsALMSolver_test)
             CHECK(st == gsStatus::Success);
             CHECK(sd == st);
             CHECK_EQUAL(direct.drv.numIterations(), solver.numIterations());
+            // The preset runs the same driver, constraint, gate and linear solver
+            // with the same settings on the same input, so the operations, and
+            // hence the bits, are identical.
             CHECK_EQUAL(direct.drv.lambda(), solver.solutionL());
             CHECK_EQUAL(solver.solutionU().size(), direct.rig.space.committed().size());
             CHECK((solver.solutionU() - direct.rig.space.committed()).norm() == 0);
@@ -2035,13 +2358,30 @@ SUITE(gsALMSolver_test)
         gsInfo << "Facade Crisfield simplified root: step " << step << ", " << s.solver.numSimplified()
                << " simplified root(s), |g|/s^2 of the end point " << g << "\n";
     }
+    } // anonymous namespace
 
+    /// Scaling 2 with a first step of 1.2 makes the discriminant of the
+    /// corrector quadratic negative, so the modified-eta double root is taken.
+    /// The preset agrees bitwise with gsCrisfieldConstraint run directly on
+    /// gsContinuationDriver, and the end point lies on the arc (see
+    /// facadeCrisfieldModifiedRoot and facadeCrisfieldRoots). The reference is
+    /// FacadeDirectCris, which uses the same constraint, acceptance gate and
+    /// solver settings the preset maps its options to, so equality is bitwise
+    /// by the same code path. The bound g <= 1e-6 is the ConstraintTol of the
+    /// acceptance gate (makeArcLengthGate(tol, tol, 1e-6, 100) in
+    /// FacadeDirectCris).
     TEST(Facade_Crisfield_modified_root)
     {
         UNITTEST_TIME_CONSTRAINT(1000);
         facadeCrisfieldModifiedRoot<FacadeCris>();
     }
 
+    /// Automatic scaling, a step of 1.6 and acceptance tolerances of 10: the
+    /// first corrector update has a negative discriminant with no modified eta,
+    /// so the simplified rescaling onto the arc is the last correction (see
+    /// facadeCrisfieldSimplifiedRoot). The reference is FacadeDirectCris as for
+    /// the modified root. The bound g <= 1e-12 is a margin: the simplified
+    /// rescaling projects onto the arc, so only round-off remains.
     TEST(Facade_Crisfield_simplified_root)
     {
         UNITTEST_TIME_CONSTRAINT(1000);
@@ -2052,17 +2392,19 @@ SUITE(gsALMSolver_test)
     // State spaces whose exported vector is not the plain state.
     // ------------------------------------------------------------------
 
+    namespace
+    {
     /// The marker of the augmented export: a nonlinear function of the state, so
     /// that an affine combination (1-t) Ua + t Ub of two exported vectors, whose
     /// marker entry is the same combination of the markers, differs from the
     /// marker of the combined state by t(1-t)(a0-b0)(a1-b1)
-    static real_t augMarker(const gsVector<real_t> & u)
+    real_t augMarker(const gsVector<real_t> & u)
     {
         return real_t(7) + u(0)*u(1);
     }
 
     /// The exported vector [u; augMarker(u)] of the state u
-    static gsVector<real_t> augExport(const gsVector<real_t> & u)
+    gsVector<real_t> augExport(const gsVector<real_t> & u)
     {
         gsVector<real_t> U(3);
         U.head(2) = u;
@@ -2072,7 +2414,7 @@ SUITE(gsALMSolver_test)
 
     /// True iff U has the layout of an exported vector: size 3 and a marker
     /// that is exactly the one of its head
-    static bool augValid(const gsVector<real_t> & U)
+    bool augValid(const gsVector<real_t> & U)
     {
         return U.size() == 3 && U(2) == augMarker(U.head(2));
     }
@@ -2082,7 +2424,7 @@ SUITE(gsALMSolver_test)
     /// difference accept only vectors with a consistent marker. The space is not
     /// vector-like, so a facade that does arithmetic on exported vectors is caught
     /// by the validation instead of passing silently.
-    static gsFunctionalStateSpace<real_t> augSpace(gsVectorStateSpace<real_t> & in)
+    gsFunctionalStateSpace<real_t> augSpace(gsVectorStateSpace<real_t> & in)
     {
         typedef gsVector<real_t> Vec;
         return gsStateSpace<real_t>::fromOps(2,
@@ -2136,7 +2478,7 @@ SUITE(gsALMSolver_test)
 
     /// B's state is the state of A bitwise, B's exported vector is a valid
     /// augmented one, and load factor and iteration count agree exactly
-    static bool augSame(const gsALMBase<real_t> & A, const gsALMBase<real_t> & B)
+    bool augSame(const gsALMBase<real_t> & A, const gsALMBase<real_t> & B)
     {
         const gsVector<real_t> ua = A.solutionU();
         const gsVector<real_t> ub = B.solutionU();
@@ -2267,6 +2609,7 @@ SUITE(gsALMSolver_test)
             CHECK(ta[i] == tb[i]);
         gsInfo << "Augmented-space apalm: " << sa.size() << " flat solutions, last time " << ta.back() << "\n";
     }
+    } // anonymous namespace
 
     /// The plain space and the augmented space step identically: the facade only
     /// hands exported vectors only to the space's own import and difference
@@ -2353,6 +2696,8 @@ SUITE(gsALMSolver_test)
     // Singular points: computeSingularPoint on the truss limit point.
     // ------------------------------------------------------------------
 
+    namespace
+    {
     /// The extended system of the additive formulation that solves for
     /// (U, lambda, V) by block elimination, with the finite-difference point
     /// (U + DeltaU) + eps (V + DeltaV) of a fixed absolute step eps. It is the
@@ -2487,7 +2832,7 @@ SUITE(gsALMSolver_test)
 
     /// True if the two vectors have the same length and the same bytes
     /// (a bitwise comparison: it separates -0 from +0 and compares NaN payloads)
-    static bool singularBitEqual(const gsVector<real_t> & a, const gsVector<real_t> & b)
+    bool singularBitEqual(const gsVector<real_t> & a, const gsVector<real_t> & b)
     {
         return a.size() == b.size()
             && (a.size() == 0 || std::memcmp(a.data(), b.data(), sizeof(real_t)*static_cast<size_t>(a.size())) == 0);
@@ -2496,7 +2841,7 @@ SUITE(gsALMSolver_test)
     /// Steps \a base until the stability changes (at most 40 steps), keeping the
     /// state before the step that finds the change: the point from which
     /// computeSingularPoint locates the limit point of the truss
-    static bool singularMarch(gsALMBase<real_t> & base, gsVector<real_t> & Uold, real_t & Lold)
+    bool singularMarch(gsALMBase<real_t> & base, gsVector<real_t> & Uold, real_t & Lold)
     {
         for (index_t k = 0; k < 40; ++k)
         {
@@ -2577,6 +2922,7 @@ SUITE(gsALMSolver_test)
         SingularRig(const SingularRig &);
         SingularRig & operator=(const SingularRig &);
     };
+    } // anonymous namespace
 
     /// With the bordered solve, the relative step and the divergence guard
     /// switched off, the stock extended iteration evaluates the Jacobian and
@@ -2638,15 +2984,20 @@ SUITE(gsALMSolver_test)
             }
 
             CHECK(singularBitEqual(A.solver.solutionU(), B.solver.solutionU()));
+            // With the bordered solve, the relative step and the guard off, the
+            // stock iteration repeats the legacy oracle's operations in the same
+            // order, so the result is bitwise equal.
             CHECK(A.solver.solutionL() == B.solver.solutionL());
             CHECK(singularBitEqual(A.solver.solutionV(), B.solver.solutionV()));
             // the located point is not the start
             CHECK(A.solver.solutionL() != LA);
 
-            gsInfo << "Facade singular point legacy oracle, bif " << bif << ": rows = " << rows
-                   << ", lambda = " << std::setprecision(17) << A.solver.solutionL()
-                   << ", Jacobian records = " << A.jacPts.size()
-                   << ", residual records = " << A.resPts.size() << "\n";
+            std::ostringstream os;
+            os << "Facade singular point legacy oracle, bif " << bif << ": rows = " << rows
+               << ", lambda = " << std::setprecision(17) << A.solver.solutionL()
+               << ", Jacobian records = " << A.jacPts.size()
+               << ", residual records = " << A.resPts.size() << "\n";
+            gsInfo << os.str();
 
             A.solver.switchBranch();
             B.solver.switchBranch();
@@ -2684,13 +3035,17 @@ SUITE(gsALMSolver_test)
             CHECK(s.truss.residual(b.solutionU(), b.solutionL(), Rv));
             CHECK(Rv.norm() <= 1e-10);
 
-            gsInfo << "Facade singular point truss, bif " << bif << ": rows = " << b.numIterations() + 1
-                   << ", lambda = " << std::setprecision(17) << b.solutionL()
-                   << ", |U| = " << b.solutionU().norm()
-                   << ", |w - wLimit| = " << math::abs(b.solutionU()[0] - s.truss.wLimit()) << "\n";
+            std::ostringstream os;
+            os << "Facade singular point truss, bif " << bif << ": rows = " << b.numIterations() + 1
+               << ", lambda = " << std::setprecision(17) << b.solutionL()
+               << ", |U| = " << b.solutionU().norm()
+               << ", |w - wLimit| = " << math::abs(b.solutionU()[0] - s.truss.wLimit()) << "\n";
+            gsInfo << os.str();
         }
     }
 
+    namespace
+    {
     /// The outcome of computeSingularPoint on the truss limit point after a
     /// march, with an iteration limit that is too small for the extended
     /// iteration to converge
@@ -2705,7 +3060,7 @@ SUITE(gsALMSolver_test)
     /// Marches to the limit point, then limits the extended iteration to \a maxIter rows with
     /// SingularPointFailure \a fail, switches the divergence guard off if \a guardOff (it is on by
     /// default) and calls computeSingularPoint, switching the branch if \a sw
-    static SingularRun singularLimitedRun(const index_t maxIter, const index_t fail, const bool guardOff, const bool sw)
+    SingularRun singularLimitedRun(const index_t maxIter, const index_t fail, const bool guardOff, const bool sw)
     {
         FacadeSetup<gsALMRiks<real_t> > s(0.05, false, 1);
         gsALMBase<real_t> & b = s.solver;
@@ -2731,6 +3086,7 @@ SUITE(gsALMSolver_test)
         r.its = b.numIterations();
         return r;
     }
+    } // anonymous namespace
 
     /// With two rows the extended iteration stops at its limit with the
     /// residual still decreasing, so the guard does not fire. What
@@ -2793,6 +3149,8 @@ SUITE(gsALMSolver_test)
                << static_cast<int>(st) << ", armed residual calls = " << rig.armedCalls << "\n";
     }
 
+    namespace
+    {
     /// Two-dof toys with a symmetric tangent, F = (1, 0), F_int = (u - v^2/2, g), driven by Riks and
     /// wrapped by a serial APALM; the fundamental branch is v = 0, u = lambda, critical at lambda = 1.
     /// Kind 0 is the supercritical pitchfork g = v - u v + v^3 (new branch u = 1 + v^2,
@@ -2892,7 +3250,7 @@ SUITE(gsALMSolver_test)
     /// For every branch of a finished APALM run, the per-level views hold each
     /// flat solution and time exactly once, in the bucket of its level and in
     /// flat order, and at least minBranches branches exist
-    static void apalmFinalizeCheck(gsAPALM<real_t> & ap, index_t minBranches)
+    void apalmFinalizeCheck(gsAPALM<real_t> & ap, index_t minBranches)
     {
         typedef std::pair<gsVector<real_t>, real_t> sol_t;
         const index_t nb = ap.getHierarchy().nBranches();
@@ -2963,6 +3321,7 @@ SUITE(gsALMSolver_test)
         }
         CHECK(anyLong);
     }
+    } // anonymous namespace
 
     /// With one branch, the level views hold all flat solutions for MaxLevel 1,
     /// and also for MaxLevel 0, where the interval after each initiation step is
@@ -2993,11 +3352,13 @@ SUITE(gsALMSolver_test)
         apalmFinalizeCheck(p.ap, 2);
     }
 
+    namespace
+    {
     typedef std::pair<gsVector<real_t>, real_t> ToySol;
 
     /// u and lambda of the exact new branch of the toy of the given kind (see PitchforkApalm) at
     /// the lateral deflection v
-    static void toyExactBranch(index_t kind, real_t v, real_t & u, real_t & L)
+    void toyExactBranch(index_t kind, real_t v, real_t & u, real_t & L)
     {
         if (kind == 0)
         {
@@ -3017,7 +3378,7 @@ SUITE(gsALMSolver_test)
     }
 
     /// Largest deviation of the point (U, L) from the exact new branch of the toy of the given kind
-    static real_t toyBranchError(index_t kind, const gsVector<real_t> & U, real_t L)
+    real_t toyBranchError(index_t kind, const gsVector<real_t> & U, real_t L)
     {
         if (U.size() != 2)
             return std::numeric_limits<real_t>::infinity();
@@ -3027,7 +3388,7 @@ SUITE(gsALMSolver_test)
     }
 
     /// The point as text with full precision
-    static std::string toyPoint(const ToySol & s)
+    std::string toyPoint(const ToySol & s)
     {
         std::ostringstream os;
         os << std::setprecision(17) << "(";
@@ -3038,7 +3399,7 @@ SUITE(gsALMSolver_test)
     }
 
     /// Every point of the fundamental branch of a toy has v = 0 and u = lambda to 1e-8
-    static void toyFundamentalGates(const std::vector<ToySol> & flat)
+    void toyFundamentalGates(const std::vector<ToySol> & flat)
     {
         CHECK(!flat.empty());
         bool onBranch = true;
@@ -3053,7 +3414,7 @@ SUITE(gsALMSolver_test)
     /// kind to 1e-8, v is nonzero and of one sign; if \a monotone, |v| strictly increases and lambda
     /// strictly increases (kind 0) or decreases (kind 1) along the flat order. Returns the sign of v,
     /// or 0 if the half is empty or has mixed signs.
-    static index_t toyNewBranchGates(index_t kind, const std::vector<ToySol> & flat, bool monotone)
+    index_t toyNewBranchGates(index_t kind, const std::vector<ToySol> & flat, bool monotone)
     {
         CHECK(!flat.empty());
         if (flat.empty() || flat[0].first.size() != 2)
@@ -3090,6 +3451,7 @@ SUITE(gsALMSolver_test)
         }
         return (sized && nonzero && oneSign) ? sign : 0;
     }
+    } // anonymous namespace
 
     /// With the normal-form switch a bifurcation point of a pitchfork starts both halves of the new branch,
     /// one on each side of the fundamental branch, each on the exact branch of its toy
@@ -3215,6 +3577,8 @@ SUITE(gsALMSolver_test)
         }
     }
 
+    namespace
+    {
     /// Reads the classification stored by the branch switch of an ALM preset
     template <class S>
     struct BranchSwitchProbe : S
@@ -3230,7 +3594,7 @@ SUITE(gsALMSolver_test)
     /// (lambda = 1 - 1e-4, v = 1e-3, previous point 0.05 earlier), ready for switchBranch. The branch switch
     /// is the normal-form one at its default options unless legacySwitch.
     template <class ALM>
-    static std::unique_ptr<BranchSwitchProbe<ALM> > locatedToy(index_t kind, bool legacySwitch = false)
+    std::unique_ptr<BranchSwitchProbe<ALM> > locatedToy(index_t kind, bool legacySwitch = false)
     {
         gsVector<real_t> F = (gsVector<real_t>(2) << 1, 0).finished();
         PitchforkApalm::Jacobian_t J = PitchforkApalm::jacobian(kind);
@@ -3261,6 +3625,7 @@ SUITE(gsALMSolver_test)
         CHECK(alm->bsLocated());
         return alm;
     }
+    } // anonymous namespace
 
     /// The other half of the new branch of a pitchfork is reached from the same bifurcation point by
     /// switchBranchSide: the located state is recommitted and the second step leaves on the opposite side,
@@ -3313,6 +3678,8 @@ SUITE(gsALMSolver_test)
         CHECK(!leg->branchSwitchPending());
     }
 
+    namespace
+    {
     /// Result of locating the fold of a fold toy and switching the branch there
     struct FoldRun
     {
@@ -3326,7 +3693,7 @@ SUITE(gsALMSolver_test)
     /// Fold toys with a fold at u = 1, lambda = 2/3, F = e_0: kind 0 is F_int = (u - u^3/3, v - S), decoupled;
     /// kind 1 is F_int = (u - u^3/3, v - u^2/2, w - S), whose lateral dofs respond to u. The march from
     /// lambda = 0 stops at the stability change, the singular point is located and the branch switched.
-    static FoldRun foldToy(index_t kind, real_t len, real_t S)
+    FoldRun foldToy(index_t kind, real_t len, real_t S)
     {
         FoldRun r;
         const index_t n = (kind == 0) ? 2 : 3;
@@ -3403,6 +3770,7 @@ SUITE(gsALMSolver_test)
         r.lstar = alm.solutionL();
         return r;
     }
+    } // anonymous namespace
 
     /// At a fold the normal-form switch does not apply: the classification (offset of the located point
     /// along the force against the last increment, BranchSwitchFoldTol) sends it to the legacy switch,
@@ -3435,11 +3803,13 @@ SUITE(gsALMSolver_test)
         }
     }
 
+    namespace
+    {
     /// A located point off the fundamental branch of a pitchfork takes the normal-form switch with every
     /// path constraint, since its offset from the fundamental branch is small against the last increment;
     /// the new branch is then followed on the exact branch with |v| growing
     template <class ALM>
-    static void offBranchSwitch(const char * name)
+    void offBranchSwitch(const char * name)
     {
         std::unique_ptr<BranchSwitchProbe<ALM> > alm = locatedToy<ALM>(0);
         alm->switchBranch();
@@ -3466,6 +3836,7 @@ SUITE(gsALMSolver_test)
             vOld = math::abs(U(1));
         }
     }
+    } // anonymous namespace
 
     /// The off-branch located point of the supercritical pitchfork takes the normal-form switch with Riks,
     /// Crisfield, consistent Crisfield and load control

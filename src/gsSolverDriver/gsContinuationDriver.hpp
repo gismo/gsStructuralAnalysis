@@ -124,7 +124,7 @@ template<class T>
 bool gsContinuationDriver<T>::_secantUsable(const gsStepHistory<T> & h) const
 {
     return h.valid && h.DeltaU.size() == m_S->tangentSize()
-           && h.stepSize != T(0) && std::isfinite(h.stepSize);
+           && h.length != T(0) && std::isfinite(h.length);
 }
 
 template<class T>
@@ -198,13 +198,13 @@ gsDriverOp gsContinuationDriver<T>::_tangent(gsStepContext<T> & ctx, T lambdaK) 
 }
 
 template<class T>
-gsStatus gsContinuationDriver<T>::_attempt(gsStepContext<T> & ctx, T s, bool useSecant, bool useSlot) const
+gsStatus gsContinuationDriver<T>::_attempt(gsStepContext<T> & ctx, T length, bool useSecant, bool useSlot) const
 {
     const index_t n = m_S->tangentSize();
 
     // Every attempt starts from the committed state.
     ctx.resetStep();
-    ctx.stepSize = s;
+    ctx.stepSize = length;
     if (!m_S->rollback())
     {
         ctx.report.status    = gsStatus::OtherError;
@@ -219,13 +219,13 @@ gsStatus gsContinuationDriver<T>::_attempt(gsStepContext<T> & ctx, T s, bool use
 
     if (m_preStep)
     {
-        const gsHookDecision d = m_preStep(ctx.lambda, s);
+        const gsHookDecision d = m_preStep(ctx.lambda, length);
         if (d == gsHookDecision::Reject)
             return _fail(ctx, gsStatus::NotConverged, gsDriverOp::Hook, "pre-step hook rejected");
         if (d == gsHookDecision::Abort)
             return _fail(ctx, gsStatus::OtherError, gsDriverOp::Hook, "pre-step hook aborted");
     }
-    ctx.stepSize = s;
+    ctx.stepSize = length;
     if (!m_P->loadDirection)
         ctx.dRdl = ctx.F;
 
@@ -236,7 +236,7 @@ gsStatus gsContinuationDriver<T>::_attempt(gsStepContext<T> & ctx, T s, bool use
     const gsVector<T> * dUt = &m_none;
     if (useSecant)
     {
-        m_dUt = ctx.prev.DeltaU / ctx.prev.stepSize;
+        m_dUt = ctx.prev.DeltaU / ctx.prev.length;
         dUt = &m_dUt;
     }
     else if (useSlot && m_constraint->predictorNeedsTangent(ctx))
@@ -323,7 +323,7 @@ gsStatus gsContinuationDriver<T>::_attempt(gsStepContext<T> & ctx, T s, bool use
     ctx.lambda += ctx.DeltaL;
     ctx.prev.DeltaU     = ctx.DeltaU;
     ctx.prev.DeltaL     = ctx.DeltaL;
-    ctx.prev.stepSize   = ctx.stepSize;
+    ctx.prev.length     = ctx.stepSize;
     ctx.prev.iterations = ctx.iteration;
     ctx.prev.valid      = true;
     ctx.report.status    = gsStatus::Success;
@@ -461,7 +461,7 @@ gsStatus gsContinuationDriver<T>::solve(T lambdaEnd)
 }
 
 template<class T>
-gsStatus gsContinuationDriver<T>::step(const gsPathPoint<T> & from, const gsStepHistory<T> & hist, T ds,
+gsStatus gsContinuationDriver<T>::step(const gsPathPoint<T> & from, const gsStepHistory<T> & hist, T length,
                                        gsPathPoint<T> & to, gsStepHistory<T> & histOut,
                                        gsSolverReport * report) const
 {
@@ -503,7 +503,7 @@ gsStatus gsContinuationDriver<T>::step(const gsPathPoint<T> & from, const gsStep
         ctx.step   = 0;
 
         const bool useSecant = m_secant && _secantUsable(hist);
-        st = _attempt(ctx, ds, useSecant);
+        st = _attempt(ctx, length, useSecant);
         rep = ctx.report;
         if (st == gsStatus::Success)
         {

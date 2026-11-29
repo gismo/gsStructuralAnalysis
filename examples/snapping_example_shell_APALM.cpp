@@ -491,6 +491,7 @@ int main(int argc, char *argv[])
       arcLength->options().setInt("AdaptiveIterations",5);
       arcLength->options().setReal("Perturbation",tau);
       arcLength->options().setReal("Tol",tol);
+      // --tolscale scales TolU and TolF, to tighten or perturb the convergence tolerances
       arcLength->options().setReal("TolU",tolU*tolScale);
       arcLength->options().setReal("TolF",tolF*tolScale);
       arcLength->options().setInt("MaxIter",maxit);
@@ -555,6 +556,7 @@ int main(int argc, char *argv[])
     apalm.options().setSwitch("Verbose",(verbose>0));
     apalm.options().setInt("SubIntervals",SubIntervals);
     apalm.options().setInt("MaxIt",10000);
+    // Optional trajectory CSV (--csv); serialStepOutput writes one row per accepted serial step
     if (!csvFile.empty())
         apalm.setCSV(csvFile);
     apalm.initialize();

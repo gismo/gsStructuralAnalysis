@@ -81,7 +81,7 @@ namespace gismo
    -# <em>The step history and the secant.</em> ctx.prev is the secant data
       \f$\{\Delta U_{prev},\Delta\lambda_{prev},s_{prev},\text{valid}\}\f$. A
       secant predictor scales \f$(\Delta U_{prev},\Delta\lambda_{prev})\f$ by
-      \f$s/s_{prev}\f$, so ctx.prev.stepSize is the length by which the
+      \f$s/s_{prev}\f$, so ctx.prev.length is the length by which the
       previous increment is normalised; the driver stores the accepted step's
       \f$s\f$ there at commit. A caller that changes the step length between
       steps, or supplies its own previous point, sets it consistently.
@@ -350,7 +350,7 @@ private:
 
    <b>Secant predictor.</b> The previous increment is rescaled by
    \f$s/s_{prev}\f$. It lies on the constraint iff the previous increment
-   satisfied it with \f$s_{prev}\f$: ctx.prev.stepSize is the length the
+   satisfied it with \f$s_{prev}\f$: ctx.prev.length is the length the
    previous increment is normalised by (the driver stores the accepted step's
    \f$s\f$; a caller that changes the length between steps or supplies its own
    previous point sets it accordingly). Started off the constraint by a factor

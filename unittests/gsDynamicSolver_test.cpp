@@ -17,17 +17,12 @@
     * Pure step: the pure step of gsTimeDriver equals the stateful step bitwise.
     * ExplicitEuler: on a linear problem the nonlinear branch with R = F - K U reproduces the linear branch.
 
-    == GENERATOR ==
-         Setting the environment variable GSSA_STAGE0_PRINT prints the reference arrays as
-         C++ initialisers to gsInfo and skips the comparison against the embedded references.
+    Setting the environment variable GSSA_STAGE0_PRINT prints the reference arrays as
+    C++ initialisers to gsInfo and skips the comparison against the embedded references.
 
-    == BASIC REFERENCE ==
-         - TEST(NAME_OF_TEST) { body_of_test }
-
-    == CHECK MACRO REFERENCE ==
-         - CHECK(EXPR);
-         - CHECK_EQUAL(EXPECTED,ACTUAL);
-         - CHECK_CLOSE(EXPECTED,ACTUAL,EPSILON);
+    This Source Code Form is subject to the terms of the Mozilla Public
+    License, v. 2.0. If a copy of the MPL was not distributed with this
+    file, You can obtain one at http://mozilla.org/MPL/2.0/.
 
     Author(s): H.M.Verhelst
  **/
@@ -286,16 +281,28 @@ TEST(newmark_nonlinear_oscillator_recording)
     CHECK(5*nNonlinear >= 4*N);
 }
 
+// Two gsDynamicNewmark<real_t,true> solvers with identical options take N = 50 steps
+// of dt = 0.02 from the same initial state, one through the stateful step(dt) and one
+// through the const step(t,dt,U,V,A). Both run the same arithmetic in the same order,
+// so U, V, A and the time must agree bitwise after every step. The reference is the
+// stateful run itself, hence no tolerance.
 TEST(newmark_const_step_matches_stateful_step_bitwise)
 {
     UNITTEST_TIME_CONSTRAINT(1000);
 
+    // Each solver owns its oscillator: the operators capture the oscillator, which
+    // holds the call counters, so the two runs share no state. setOptions selects
+    // alpha (beta) = 0.25 and delta (gamma) = 0.5, the average-acceleration Newmark
+    // scheme, with TolF = TolU = 1e-10, MaxIter 100 and SimplicialLDLT.
     gsStage0Oscillator<real_t> oscA, oscB;
     gsDynamicNewmark<real_t,true> stateful(oscA.massOp(), oscA.dampingOp(), oscA.jacobianOp(), oscA.residualOp());
     gsDynamicNewmark<real_t,true> constant(oscB.massOp(), oscB.dampingOp(), oscB.jacobianOp(), oscB.residualOp());
     setOptions(stateful, real_t(0.25), real_t(1));
     setOptions(constant, real_t(0.25), real_t(1));
 
+    // Initial state U0 = (0.5, 1), V0 = 0 and the acceleration A0 consistent with
+    // the equation of motion at t = 0. The stateful solver is seeded with it; the
+    // const step works on its own copies U, V, A and t.
     const gsVector<real_t> U0 = initialU();
     const gsVector<real_t> V0 = gsVector<real_t>::Zero(2);
     const gsVector<real_t> A0 = oscA.initialAcceleration(U0, V0, 0);
@@ -305,6 +312,9 @@ TEST(newmark_const_step_matches_stateful_step_bitwise)
 
     gsVector<real_t> U = U0, V = V0, A = A0;
     real_t t = 0;
+    // Both steps must succeed; the static_cast to const selects the const overload.
+    // The three vectors are compared entry by entry with ==, and the loop stops at
+    // the first difference.
     for (index_t k = 0; k < N; ++k)
     {
         const gsStatus s1 = stateful.step(dt);
@@ -322,6 +332,8 @@ TEST(newmark_const_step_matches_stateful_step_bitwise)
         if (!equal)
             break;
     }
+    // The stateful time is accumulated as m_time += dt; summing t += dt in the same
+    // order makes the two times bitwise equal.
     CHECK(stateful.time() == t);
 }
 
@@ -585,7 +597,7 @@ template <class StepFn>
 FailureOutcome timeDriverFailureCheck(StepFn stepFn)
 {
     FailureOutcome out;
-    for (int mode = 0; mode < 2; ++mode)
+    for (index_t mode = 0; mode < 2; ++mode)
     {
         StageRig rig(initialU()), ref(initialU());
         prepareStageRig(rig, real_t(0.8));
@@ -688,7 +700,7 @@ template <class Solver>
 NewmarkFailureOutcome newmarkFailureCheck()
 {
     NewmarkFailureOutcome out;
-    for (int mode = 0; mode < 2; ++mode)
+    for (index_t mode = 0; mode < 2; ++mode)
     {
         gsStage0Oscillator<real_t> osc, oscRef;
         bool armed = false;

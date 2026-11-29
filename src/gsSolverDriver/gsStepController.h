@@ -98,10 +98,10 @@ public:
     /// Original length \f$s_{ori}\f$
     T originalLength() const { return m_lengthOri; }
 
-    /// Sets \f$s = s_{prev} = s_{ori} = l\f$ and clears depth and failures
-    void setLength(T l)
+    /// Sets \f$s = s_{prev} = s_{ori}\f$ to \a length and clears depth and failures
+    void setLength(T length)
     {
-        m_length = m_lengthPrev = m_lengthOri = l;
+        m_length = m_lengthPrev = m_lengthOri = length;
         resetCounters();
     }
 
@@ -244,31 +244,31 @@ public:
     }
 
     /**
-       @brief Load value targeted by a step of increment ds, clamped at the end
+       @brief Load value targeted by a step of increment @a length, clamped at the end
        of the load interval.
 
-       Returns \f$\lambda + ds\f$, replaced by lambdaEnd when it would pass
-       lambdaEnd in the direction of ds. It is a target load, not a step. A
+       Returns \f$\lambda + \mathrm{length}\f$, replaced by lambdaEnd when it would pass
+       lambdaEnd in the direction of @a length. It is a target load, not a step. A
        load constraint applying \f$\Delta\lambda = \mathrm{target} - \lambda\f$
        reaches the target exactly whenever that subtraction is exact (Sterbenz:
        same sign and \f$\lambda \in [\mathrm{target}/2, 2\,\mathrm{target}]\f$,
        the usual case on the last clamped step); otherwise it may miss by one
        ulp.
     */
-    static T targetLoad(T lambda, T ds, T lambdaEnd)
+    static T targetLoad(T lambda, T length, T lambdaEnd)
     {
-        T lnew = lambda + ds;
-        if ( (ds>0 && lnew>lambdaEnd) || (ds<0 && lnew<lambdaEnd) )
+        T lnew = lambda + length;
+        if ( (length>0 && lnew>lambdaEnd) || (length<0 && lnew<lambdaEnd) )
             lnew = lambdaEnd;
         return lnew;
     }
 
     /// True when lambda has reached lambdaEnd within the relative tolerance
-    /// \f$10^{-12}|\lambda_{end}|\f$ in the direction of ds, or when ds = 0
-    static bool reachedEnd(T lambda, T ds, T lambdaEnd)
+    /// \f$10^{-12}|\lambda_{end}|\f$ in the direction of @a length, or when @a length = 0
+    static bool reachedEnd(T lambda, T length, T lambdaEnd)
     {
-        return !( (ds>0 && lambda < lambdaEnd - T(1e-12)*std::abs(lambdaEnd)) ||
-                  (ds<0 && lambda > lambdaEnd + T(1e-12)*std::abs(lambdaEnd)) );
+        return !( (length>0 && lambda < lambdaEnd - T(1e-12)*std::abs(lambdaEnd)) ||
+                  (length<0 && lambda > lambdaEnd + T(1e-12)*std::abs(lambdaEnd)) );
     }
 
     /// True when the target load equals lambda (the step is below the
@@ -281,9 +281,9 @@ public:
 
     /// True when the length is zero or non-finite: the stall guard when
     /// lambda is not controlled (arc length)
-    static bool lengthStalled(T ds)
+    static bool lengthStalled(T length)
     {
-        return ds == T(0) || !std::isfinite(ds);
+        return length == T(0) || !std::isfinite(length);
     }
 
 private:

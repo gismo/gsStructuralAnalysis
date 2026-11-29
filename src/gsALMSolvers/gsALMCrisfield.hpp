@@ -63,7 +63,7 @@ void gsALMCrisfield<T>::applyInitialGuess(const gsVector<T> & Uguess, T Lguess)
     gsStepHistory<T> h;
     h.DeltaU     = -DU;
     h.DeltaL     = -(Lguess - this->m_L);
-    h.stepSize   = this->driver().controller().previousLength();
+    h.length     = this->driver().controller().previousLength();
     h.iterations = 0;
     h.valid      = true;
     this->driver().setHistory(h);

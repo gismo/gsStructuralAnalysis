@@ -25,7 +25,7 @@ namespace gismo
 template <class T>
 void gsALMBase<T>::defaultOptions()
 {
-    m_options.addInt ("MaxIter","Maximum number of corrector iterations per step",100);
+    m_options.addInt ("MaxIter","Maximum number of corrector iterations per step (a negative value counts as 0)",100);
     m_options.addReal("Tol","Tolerance",1e-6);
     m_options.addReal("TolF","Tolerance",1e-3);
     m_options.addReal("TolU","Tolerance",1e-6);
@@ -71,7 +71,7 @@ void gsALMBase<T>::defaultOptions()
 template <class T>
 void gsALMBase<T>::getOptions()
 {
-    m_maxIterations       = m_options.getInt ("MaxIter");
+    m_maxIterations       = (std::max)(index_t(0), m_options.getInt ("MaxIter"));
     m_tolerance           = m_options.getReal("Tol");
     m_toleranceF          = m_options.getReal("TolF");
     m_toleranceU          = m_options.getReal("TolU");
@@ -565,7 +565,7 @@ void gsALMBase<T>::_setHistory(const gsVector<T> & DU, T DL)
   gsStepHistory<T> h;
   h.DeltaU     = DU;
   h.DeltaL     = DL;
-  h.stepSize   = m_driver->controller().previousLength();
+  h.length     = m_driver->controller().previousLength();
   h.iterations = 0;
   h.valid      = true;
   m_driver->setHistory(h);
@@ -604,7 +604,7 @@ void gsALMBase<T>::_syncHistoryStep()
   if (m_driver->history().valid)
   {
     gsStepHistory<T> h = m_driver->history();
-    h.stepSize = m_driver->controller().previousLength();
+    h.length = m_driver->controller().previousLength();
     m_driver->setHistory(h);
   }
 }
@@ -849,8 +849,11 @@ gsStatus gsALMBase<T>::_stepDriver()
       m_driverDirty = false;
     }
 
+    // The guess is applied only if it differs from the current point in both L and
+    // (measured in the state space) U.
+    gsVector<T> dU;
     if (m_Uguess.rows()!=0 && m_Uguess.cols()!=0 && m_Uguess.size()==m_U.size()
-        && (m_Uguess-m_U).norm()!=0 && (m_Lguess-m_L)!=0)
+        && (m_Lguess-m_L)!=0 && this->solutionDifference(m_Uguess, m_U, dU) && dU.norm()!=0)
       this->applyInitialGuess(m_Uguess, m_Lguess);
 
     st = m_driver->step();
@@ -2033,7 +2036,7 @@ bool gsALMBase<T>::_switchBranchNormalForm(std::string & why)
   gsStepHistory<T> h;
   h.DeltaU     = phi0;
   h.DeltaL     = 0;
-  h.stepSize   = 1;
+  h.length     = 1;
   h.iterations = 0;
   h.valid      = true;
   m_driver->setHistory(h);
@@ -2234,7 +2237,7 @@ bool gsALMBase<T>::_seedBranchSwitch()
   gsStepHistory<T> h;
   h.DeltaU     = DU;
   h.DeltaL     = DL;
-  h.stepSize   = s;
+  h.length     = s;
   h.iterations = 0;
   h.valid      = true;
   m_driver->setHistory(h);

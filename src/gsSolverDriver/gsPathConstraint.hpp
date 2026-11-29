@@ -245,7 +245,7 @@ bool gsRiksConstraint<T>::predict(gsStepContext<T> & ctx, const gsVector<T> & dU
     }
     else
     {
-        const T sPrev = ctx.prev.stepSize;
+        const T sPrev = ctx.prev.length;
         ctx.deltaL = 1./sPrev*(ctx.prev.DeltaL);
         ctx.deltaU = 1./sPrev*(ctx.prev.DeltaU);
     }

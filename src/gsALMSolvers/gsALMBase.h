@@ -732,7 +732,17 @@ protected:
     /// The installed path constraint; null until \a setConstraint is called
     const typename gsPathConstraint<T>::Ptr & constraint() const { return m_constraint; }
 
-    /// The continuation driver; exists from construction on
+    /**
+       @brief The continuation driver; exists from construction on.
+
+       When the facade owns its problem (constructed from the Jacobian and
+       residual operators), the driver's pure
+       step(from, hist, length, to, histOut) is not supported: the Jacobian of
+       the owned problem is evaluated with the corrector update deltaU of the
+       driver's stateful context(), which the pure step, running on its own
+       context, does not update. Use the facade's step() instead. A facade
+       constructed on a caller's gsContinuationProblem is not affected.
+    */
     gsContinuationDriver<T> &       driver()       { return *m_driver; }
     /// The continuation driver; exists from construction on
     const gsContinuationDriver<T> & driver() const { return *m_driver; }

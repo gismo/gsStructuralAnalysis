@@ -36,7 +36,9 @@ namespace gismo
    "SimplicialLDLT"), <tt>Equilibrate</tt> (switch, false), <tt>Symmetric</tt>
    (switch, true), <tt>CheckFinite</tt> (switch, false).
 
-   The class holds a unique pointer and is not copyable.
+   The class holds a unique pointer and is not copyable. solve() and
+   factorize() modify the object, so one instance must not be shared between
+   threads.
 
    @tparam T coefficient type
 
@@ -118,6 +120,7 @@ public:
     /// @param[out] x solution, size n
     /// @return false if no valid factorization is held, if b.size() differs
     /// from n, or if CheckFinite is on and @a x is not finite
+    /// Uses an internal right-hand-side buffer: not safe to call concurrently on one instance.
     /// Cost: two triangular solves plus O(n).
     bool solve(const gsVector<T> & b, gsVector<T> & x) const;
 
@@ -148,6 +151,7 @@ private:
     typename gsSparseSolver<T>::uPtr m_solver;
     std::string m_name;
     gsVector<T> m_d;
+    mutable gsMatrix<T> m_rhs;   ///< right-hand-side buffer of solve(), n x 1, reused between calls
     index_t m_n;
     index_t m_version;
     bool m_factorized;

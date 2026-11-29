@@ -69,6 +69,9 @@ SUITE(gsSolverDriver_test)
     typedef gsConvergenceTest<real_t>::Ptr TPtr;
     typedef gsContinuationDriver<real_t>   Driver;
 
+    namespace
+    {
+
     // ------------------------------------------------------------------
     // Counting state space and contract checker
     // ------------------------------------------------------------------
@@ -130,7 +133,7 @@ SUITE(gsSolverDriver_test)
 
     /// The log without the query characters t, y and m (they do not change the
     /// state, so they do not count as "immediately preceding")
-    static std::string withoutQueries(const std::string & log)
+    std::string withoutQueries(const std::string & log)
     {
         std::string q;
         for (size_t k = 0; k < log.size(); ++k)
@@ -139,7 +142,7 @@ SUITE(gsSolverDriver_test)
         return q;
     }
 
-    static std::string violation(int rule, size_t pos, const std::string & q, const char * what)
+    std::string violation(int rule, size_t pos, const std::string & q, const char * what)
     {
         std::ostringstream os;
         os << "clause " << rule << " violated at position " << pos << " of '" << q << "': " << what;
@@ -159,7 +162,7 @@ SUITE(gsSolverDriver_test)
     ///    followed by A (accepted) or by r J (a failed commit, rolled back);
     /// 5. every a and c lies inside an open attempt;
     /// 6. every S is closed by exactly one A or J before the next S or the end.
-    static std::string contractViolation(const std::string & log, bool pureStep)
+    std::string contractViolation(const std::string & log, bool pureStep)
     {
         const std::string q = withoutQueries(log);
         size_t nImport = 0, nExport = 0, firstS = std::string::npos;
@@ -229,12 +232,12 @@ SUITE(gsSolverDriver_test)
         return std::string();
     }
 
-    static index_t countChar(const std::string & s, char ch)
+    index_t countChar(const std::string & s, char ch)
     {
         return static_cast<index_t>(std::count(s.begin(), s.end(), ch));
     }
 
-    static char eventChar(gsStepEvent<real_t>::Kind k)
+    char eventChar(gsStepEvent<real_t>::Kind k)
     {
         switch (k)
         {
@@ -398,12 +401,12 @@ SUITE(gsSolverDriver_test)
             });
         }
 
-        void configure(const CPtr & c, const TPtr & t, real_t ds, bool adaptive = false,
+        void configure(const CPtr & c, const TPtr & t, real_t length, bool adaptive = false,
                        bool quasi = false, bool doSetup = true)
         {
             d.setConstraint(c);
             d.setTest(t);
-            d.controller().setLength(ds);
+            d.controller().setLength(length);
             d.controller().setAdaptive(adaptive, 4);
             d.corrector().setQuasi(quasi, -1);
             d.corrector().setRelaxation(1);
@@ -414,10 +417,10 @@ SUITE(gsSolverDriver_test)
         /// The configuration of the reference recordings: convergence tolerance
         /// T1_tol on residual and update, ConstraintTol 1e-6, MaxIter 100,
         /// AdaptiveIterations 4
-        void configureT1(const CPtr & c, real_t ds, bool adaptive, bool quasi, bool doSetup = true)
+        void configureT1(const CPtr & c, real_t length, bool adaptive, bool quasi, bool doSetup = true)
         {
             configure(c, gsConvergenceTest<real_t>::makeArcLengthGate(T1_tol, T1_tol, 1e-6, 100),
-                      ds, adaptive, quasi, doSetup);
+                      length, adaptive, quasi, doSetup);
         }
 
         /// Steps until N steps are done or a step fails (that step is recorded)
@@ -441,13 +444,13 @@ SUITE(gsSolverDriver_test)
         Driver d;
     };
 
-    static TPtr arcLengthGate(real_t tolF, real_t tolU, real_t tolC, index_t maxIter)
+    TPtr arcLengthGate(real_t tolF, real_t tolU, real_t tolC, index_t maxIter)
     {
         return gsConvergenceTest<real_t>::makeArcLengthGate(tolF, tolU, tolC, maxIter);
     }
 
     /// Report check by fields (the note is checked by the caller where it matters)
-    static void checkReport(const gsSolverReport & rep, gsStatus status, gsDriverOp op,
+    void checkReport(const gsSolverReport & rep, gsStatus status, gsDriverOp op,
                             index_t step, index_t iteration)
     {
         CHECK(rep.status == status);
@@ -462,7 +465,7 @@ SUITE(gsSolverDriver_test)
 
     /// True when a successful step beyond the limit point has a lower load
     /// factor than its predecessor
-    static bool passedLimit(const std::vector<DRec> & rec, real_t wLimit)
+    bool passedLimit(const std::vector<DRec> & rec, real_t wLimit)
     {
         for (size_t i = 1; i < rec.size(); ++i)
             if (rec[i].status == gsStatus::Success && rec[i].w > wLimit && rec[i].L < rec[i-1].L)
@@ -472,7 +475,7 @@ SUITE(gsSolverDriver_test)
 
     /// True when every step is a Success with w strictly increasing from 0 (no
     /// reversal), some step has L < 0 at w > 1, and at least 5 steps follow it
-    static bool crossesForward(const std::vector<DRec> & rec)
+    bool crossesForward(const std::vector<DRec> & rec)
     {
         real_t wprev = 0;
         index_t crossing = -1;
@@ -493,7 +496,7 @@ SUITE(gsSolverDriver_test)
     /// strictly contracting counts as p = 0. For Newton's method r_{k+1} =
     /// C r_k^2 gives p = 2 whatever C; for a chord iteration (frozen K)
     /// r_{k+1} = C e_0 r_k gives p = 1. NaN if no triple is assessed.
-    static real_t minNewtonOrder(const std::vector<std::vector<real_t> > & r,
+    real_t minNewtonOrder(const std::vector<std::vector<real_t> > & r,
                                  const std::vector<std::vector<real_t> > & f,
                                  index_t * count, std::vector<real_t> * all = NULL)
     {
@@ -516,7 +519,7 @@ SUITE(gsSolverDriver_test)
 
     /// The gate of one recorded trajectory against its reference, without
     /// CHECKs; the first differing row is described in @a firstDiff.
-    static bool gateWouldPass(const std::vector<T1Step> & ref, const T1Meta & meta,
+    bool gateWouldPass(const std::vector<T1Step> & ref, const T1Meta & meta,
                               const std::vector<DRec> & rec, std::string * firstDiff = NULL)
     {
         bool pass = !ref.empty();
@@ -549,7 +552,7 @@ SUITE(gsSolverDriver_test)
     /// 1e-8*max(|ref|,1) (the problem is nondimensional, lambda_max = 1), the
     /// iteration count of every non-boundary row when meta.gateIterations, the
     /// recording length unless the trajectory is fragile. Prints one summary line.
-    static void driverGate(const std::string & name, const std::vector<T1Step> & ref, const T1Meta & meta,
+    void driverGate(const std::string & name, const std::vector<T1Step> & ref, const T1Meta & meta,
                            const std::vector<DRec> & rec, index_t jacCalls, index_t factorizations,
                            index_t exports, index_t imports)
     {
@@ -584,7 +587,7 @@ SUITE(gsSolverDriver_test)
 
     /// One reference cell through the driver on a counting space: the gate
     /// plus the contract checks of the whole run.
-    static void runT1Cell(const std::string & name, const CPtr & c,
+    void runT1Cell(const std::string & name, const CPtr & c,
                           const std::vector<T1Step> & ref, const T1Meta & meta,
                           const T1Preset preset, const bool adaptive, const bool quasi)
     {
@@ -605,6 +608,8 @@ SUITE(gsSolverDriver_test)
         CHECK_EQUAL(successes, countChar(r.log, 'A'));
         CHECK_EQUAL(r.jacCalls, r.d.linearSolver().numFactorizations());
     }
+
+    } // anonymous namespace
 
     // ------------------------------------------------------------------
     // 1. Self-tests of the checkers (negative controls of the suite)
@@ -634,6 +639,16 @@ SUITE(gsSolverDriver_test)
         CHECK(!contractViolation("irSacAee", true).empty());   // two exports
     }
 
+    /// Self-test of minNewtonOrder, the estimator behind Newton_order_full and
+    /// Newton_order_quasi_is_linear. The references are the exact orders of the
+    /// input sequences. The quadratic sequence 1e-1, 1e-2, 1e-4, 1e-8
+    /// (r_{k+1} = r_k^2) has two triples, each giving
+    /// p = log(r_{j+1}/r_j)/log(r_j/r_{j-1}) = 2, so the minimum is 2 over n = 2
+    /// triples. The sequence 1e-1 ... 1e-4 (r_{k+1} = r_k/10) gives p = 1, n = 2.
+    /// With the round-off floor f = 1 no value exceeds 10 times its floor, so no
+    /// triple is assessed (n = 0). The tolerance 1e-12 covers only the rounding
+    /// of the decimal inputs (not exactly representable in binary) and of the
+    /// logarithms; n is an exact count.
     TEST(Checker_order_estimator)
     {
         const real_t tol = 1e-12;
@@ -656,6 +671,14 @@ SUITE(gsSolverDriver_test)
         CHECK_EQUAL(0, n);
     }
 
+    /// Self-test of passedLimit(rec, wLimit), the predicate behind
+    /// Displacement_passes_limit_point: true when a successful step at
+    /// w > wLimit has a lower load factor L than its predecessor. The records
+    /// are hand-made, with the positional fields {L, normU, w, status,
+    /// iterations}, and the expected results follow from the definition:
+    /// `up` drops from L = 0.9 to 0.8 at w = 0.9 > wLimit = 0.5 (true), `mono`
+    /// never drops (false), `early` drops only at w = 0.2 < wLimit (false). An
+    /// exact predicate, so there is no tolerance.
     TEST(Checker_passed_limit_predicate)
     {
         const real_t wLim = 0.5;
@@ -676,6 +699,14 @@ SUITE(gsSolverDriver_test)
         CHECK(!passedLimit(rec, wLim));
     }
 
+    /// Self-test of crossesForward, the predicate behind
+    /// CC_crosses_zero_load_forward: it holds when every step is a Success, w
+    /// increases strictly, and some row has L < 0 at w > 1 with at least 5 rows
+    /// after it. The base record has 9 rows with w = 0.5 + 0.25 k and L < 0 only
+    /// at row 3 (w = 1.25), followed by 5 rows, so it gives true. Each copy
+    /// violates one condition and must give false: a reversal of w, no L < 0 at
+    /// w > 1, only 4 rows after the crossing, and one NotConverged row. The data
+    /// are synthetic and the predicate exact, so there is no tolerance.
     TEST(Checker_crossing_predicate)
     {
         std::vector<DRec> rec;
@@ -977,7 +1008,7 @@ SUITE(gsSolverDriver_test)
     {
         UNITTEST_TIME_CONSTRAINT(1000);
         const index_t budgets[] = { 1, 5, 0 };
-        for (int which = 0; which < 4; ++which)
+        for (index_t which = 0; which < 4; ++which)
             for (size_t b = 0; b < 3; ++b)
             {
                 const index_t N = budgets[b];
@@ -1026,7 +1057,7 @@ SUITE(gsSolverDriver_test)
             {
                 CHECK(r.d.step() == gsStatus::Success);
                 const gsStepHistory<real_t> & h = r.d.history();
-                const real_t s = h.stepSize;
+                const real_t s = h.length;
                 real_t g2 = 0;   // |g|/s^2
                 switch (kinds[kk])
                 {
@@ -1038,9 +1069,9 @@ SUITE(gsSolverDriver_test)
                     g2 = math::abs(h.DeltaU.dot(h.DeltaU) + h.DeltaL*h.DeltaL - s*s)/(s*s);
                     break;
                 case KLoad:
-                    CHECK(h.DeltaL == h.stepSize);
-                    CHECK(h.stepSize == real_t(0.07));
-                    g2 = math::abs(h.DeltaL - h.stepSize)/(s*s);
+                    CHECK(h.DeltaL == h.length);
+                    CHECK(h.length == real_t(0.07));
+                    g2 = math::abs(h.DeltaL - h.length)/(s*s);
                     break;
                 case KDisplacement:
                     g2 = math::abs(h.DeltaU[1] - s)/(s*s);
@@ -1061,16 +1092,18 @@ SUITE(gsSolverDriver_test)
         CHECK(r.d.step() == gsStatus::Success);
         CHECK_EQUAL(1, r.d.numIterations());
         const gsStepHistory<real_t> & h = r.d.history();
-        const real_t g2 = math::abs(0.5*h.DeltaU.dot(h.DeltaU) + 0.5*h.DeltaL*h.DeltaL - h.stepSize*h.stepSize)
-                          /(h.stepSize*h.stepSize);
+        const real_t g2 = math::abs(0.5*h.DeltaU.dot(h.DeltaU) + 0.5*h.DeltaL*h.DeltaL - h.length*h.length)
+                          /(h.length*h.length);
         gsInfo << "Constraint_holds control (ConstraintTol 1e300, ds 0.4): |g|/s^2 = " << g2 << "\n";
         CHECK(g2 > 1e-6);
         CHECK_EQUAL(std::string(), contractViolation(r.log, false));
     }
 
+    namespace
+    {
     /// Runs @a steps steps of the Load or Riks driver with the order recording
     /// on and returns the smallest order estimate over the accepted attempts.
-    static real_t newtonOrder(bool riks, bool quasi, index_t steps, index_t * count)
+    real_t newtonOrder(bool riks, bool quasi, index_t steps, index_t * count)
     {
         TrussRig r;
         r.recordOrder = true;
@@ -1088,6 +1121,7 @@ SUITE(gsSolverDriver_test)
         gsInfo << "\n";
         return p;
     }
+    } // anonymous namespace
 
     /// Newton's method converges quadratically: the order estimate over the
     /// residual sequences of the accepted attempts is at least 1.8 (below the
@@ -1115,10 +1149,12 @@ SUITE(gsSolverDriver_test)
         CHECK(p < 1.8);
     }
 
+    namespace
+    {
     /// A problem that never converges: R = (1,1) whatever U and lambda, K = I.
     /// The relative residual is at least sqrt(2)/|lambda + Delta lambda|, never
     /// below the tolerance, so every attempt is exhausted after 2 updates.
-    static void makeNeverConverging(TrussRig & r)
+    void makeNeverConverging(TrussRig & r)
     {
         r.P.residual = [](real_t, gsVector<real_t> & R, gsEvalMode) -> bool
         { R.resize(2); R << 1, 1; return true; };
@@ -1129,6 +1165,7 @@ SUITE(gsSolverDriver_test)
             return true;
         };
     }
+    } // anonymous namespace
 
     /// Arc length: with MaxBisect = 3 a step makes exactly 4 attempts, at s0,
     /// s0/2, s0/4 and s0/8 (halving is exact in binary), so the shortest
@@ -1201,6 +1238,22 @@ SUITE(gsSolverDriver_test)
         runT1Cell("T1_LoadControl_A1_Q1", CPtr(new gsLoadConstraint<real_t>), T1_LoadControl_A1_Q1, T1_LoadControl_A1_Q1_meta, LoadControl, true,  true);
     }
 
+    /// The four Riks trajectories of gsStage0TrussReferences.h (AdaptiveLength
+    /// x Quasi = A0/A1 x Q0/Q1), reproduced through gsContinuationDriver with a
+    /// gsRiksConstraint by runT1Cell. The reference arrays were recorded by
+    /// gsALMSolver_test from the classic gsALMRiks with GSSA_STAGE0_PRINT=1 on
+    /// 2026-10-05 (gsStage0TrussReferences.h, block above T1_Riks_A0_Q0;
+    /// ds = 0.05, N = 40, t1Params). The gate (driverGate) compares the status
+    /// and the values L and |U| of the first meta.gated rows to
+    /// 1e-8*max(|ref|,1) (the problem is nondimensional with lambda_max = 1,
+    /// hence the max with 1), the iteration
+    /// counts of the non-boundary rows when meta.gateIterations, and the
+    /// recording length unless meta.fragile. The tolerance 1e-8 sits above the
+    /// recording tolerance TolF = TolU = 1e-10: a step whose iteration count
+    /// flips moves L and |U| by about one last Newton correction, which stays
+    /// below 1e-8. runT1Cell also checks the state-space contract of the whole
+    /// run: no export or import on the stateful path, one A event per Success,
+    /// and one factorization per Jacobian.
     TEST(Driver_T1_Riks)
     {
         UNITTEST_TIME_CONSTRAINT(1000);
@@ -1230,6 +1283,24 @@ SUITE(gsSolverDriver_test)
         }
     }
 
+    /// The four consistent-Crisfield trajectories of gsStage0TrussReferences.h
+    /// (AdaptiveLength x Quasi = A0/A1 x Q0/Q1), reproduced through
+    /// gsContinuationDriver with a gsConsistentCrisfieldConstraint by runT1Cell.
+    /// The reference arrays were recorded by gsALMSolver_test from the classic
+    /// gsALMConsistentCrisfield with GSSA_STAGE0_PRINT=1 on 2026-10-06, with the
+    /// automatic scaling phi frozen at its first-step value until initialize()
+    /// (gsStage0TrussReferences.h, block above T1_ConsistentCrisfield_A0_Q0;
+    /// ds = 0.05, N = 40, t1Params).
+    /// The gate (driverGate) compares the status and the values L and |U| of
+    /// the first meta.gated rows to 1e-8*max(|ref|,1) (the problem is
+    /// nondimensional with lambda_max = 1, hence the max with 1), the iteration
+    /// counts of the non-boundary rows when meta.gateIterations, and the
+    /// recording length unless meta.fragile. The tolerance 1e-8 sits above the
+    /// recording tolerance TolF = TolU = 1e-10: a step whose iteration count
+    /// flips moves L and |U| by about one last Newton correction, which stays
+    /// below 1e-8. runT1Cell also checks the state-space contract of the whole
+    /// run: no export or import on the stateful path, one A event per Success,
+    /// and one factorization per Jacobian.
     TEST(Driver_T1_ConsistentCrisfield)
     {
         UNITTEST_TIME_CONSTRAINT(1000);
@@ -1454,7 +1525,7 @@ SUITE(gsSolverDriver_test)
             {
                 CHECK_EQUAL(1, r.d.controller().depth());
                 CHECK(r.d.controller().length() == real_t(0.07)/2);
-                CHECK(r.d.history().stepSize == real_t(0.07)/2);
+                CHECK(r.d.history().length == real_t(0.07)/2);
             }
             if (k == 6)
             {
@@ -1511,9 +1582,9 @@ SUITE(gsSolverDriver_test)
         {
             TrussRig r;
             r.configureT1(CPtr(new gsLoadConstraint<real_t>), 0.07, false, false);
-            r.d.setPreStep([](real_t, real_t & s) { s = 0.01; return gsHookDecision::Continue; });
+            r.d.setPreStep([](real_t, real_t & length) { length = 0.01; return gsHookDecision::Continue; });
             CHECK(r.d.step() == gsStatus::Success);
-            CHECK(r.d.history().stepSize == real_t(0.01));
+            CHECK(r.d.history().length == real_t(0.01));
             CHECK(r.d.history().DeltaL == real_t(0.01));
             CHECK(r.d.controller().length() == real_t(0.07));
             CHECK_EQUAL(std::string(), contractViolation(r.log, false));
@@ -1670,7 +1741,7 @@ SUITE(gsSolverDriver_test)
         dUt << 0, 0, 1;
         dUbar << 0, 1, 0;
 
-        for (int which = 0; which < 2; ++which)
+        for (index_t which = 0; which < 2; ++which)
         {
             gsStepContext<real_t> ctx;
             ctx.F.resize(3);      ctx.F << 0, 0, 1;
@@ -1714,7 +1785,7 @@ SUITE(gsSolverDriver_test)
     TEST(Crisfield_conditional_relaxation)
     {
         const real_t tol = 1e-14;
-        for (int which = 0; which < 2; ++which)
+        for (index_t which = 0; which < 2; ++which)
         {
             gsCrisfieldConstraint<real_t> c;
             c.setScaling(0);
@@ -1726,7 +1797,7 @@ SUITE(gsSolverDriver_test)
             ctx.R = gsVector<real_t>::Zero(2);
             ctx.DeltaL = 0; ctx.lambda = 0; ctx.stepSize = 1;
             ctx.prev.DeltaU.resize(2); ctx.prev.DeltaU << 0, -1;
-            ctx.prev.DeltaL = 0; ctx.prev.stepSize = 1; ctx.prev.valid = true;
+            ctx.prev.DeltaL = 0; ctx.prev.length = 1; ctx.prev.valid = true;
             ctx.deltaL = 1;
             ctx.relaxation = 0.7;
             gsVector<real_t> dUt(2), dUbar(2);
@@ -1767,6 +1838,8 @@ SUITE(gsSolverDriver_test)
     // gsStabilityAnalysis
     // ------------------------------------------------------------------
 
+    namespace
+    {
     /// [[1,2],[2,1]] + [[5,1],[1,5]] (block diagonal): eigenvalues {-1,3,4,6}
     gsSparseMatrix<real_t> stabilityKind()
     {
@@ -1786,7 +1859,19 @@ SUITE(gsSolverDriver_test)
         K.makeCompressed();
         return K;
     }
+    } // anonymous namespace
 
+    /// gsStabilityAnalysis with method Eigenvalue on the two block-diagonal
+    /// matrices above. A block [[a,b],[b,a]] has the eigenvalues a +- b, so the
+    /// references are exact: Kind has {-1,3,4,6} (one negative, stability -1),
+    /// Kspd has {2,4,4,6} (none negative, stability +1). The returned values are
+    /// compared with CHECK_EQUAL (exactly) to gsEigen::SelfAdjointEigenSolver
+    /// run on the dense matrix: without gsSpectra, compute() runs precisely that
+    /// solver on the dense K and ignores the shift, so the values are bitwise
+    /// those of the solver in the test. This exactness rests on the dense
+    /// fallback. The indicator is the smallest value (classify:
+    /// values.minCoeff()); it is compared to the exact eigenvalue to 1e-12,
+    /// since the eigenvalues are O(1) and solver round-off is of order 1e-15.
     TEST(StabilityAnalysis_Eigenvalue)
     {
         const gsSparseMatrix<real_t> Kind = stabilityKind(), Kspd = stabilitySpd();
@@ -1809,6 +1894,12 @@ SUITE(gsSolverDriver_test)
         CHECK_EQUAL(1, sa.stability());
     }
 
+    /// gsStabilityAnalysis with method Determinant. compute() returns the pivots
+    /// vectorD() of a SimplicialLDLT factorization of K, the same factorization
+    /// of the same matrix as the local ldlt below, so the pivots agree bitwise
+    /// (CHECK_EQUAL, no tolerance). By Sylvester's law of inertia the number of
+    /// negative pivots equals the number of negative eigenvalues of K: 1 for Kind
+    /// (stability -1) and 0 for Kspd (stability +1).
     TEST(StabilityAnalysis_Determinant)
     {
         const gsSparseMatrix<real_t> Kind = stabilityKind(), Kspd = stabilitySpd();
@@ -1830,6 +1921,13 @@ SUITE(gsSolverDriver_test)
         CHECK_EQUAL(1, sa.stability());
     }
 
+    /// Method Nothing and the guards of gsStabilityAnalysis; every comparison is
+    /// exact because nothing is computed. Nothing returns a zero vector of the
+    /// matrix size with indicator 0 and stability +1 (sign() maps 0 to +1, so zero
+    /// counts as stable). An unknown method (7) makes compute() return false and
+    /// leaves values and the indicator untouched. An empty matrix and an empty
+    /// vector are refused. classify((2,-3,0.5)) gives the indicator -3 (the
+    /// minimum), one negative value and stability -1.
     TEST(StabilityAnalysis_NothingAndGuards)
     {
         const gsSparseMatrix<real_t> Kind = stabilityKind();
@@ -1861,6 +1959,21 @@ SUITE(gsSolverDriver_test)
         CHECK_EQUAL(-1, sa.stability());
     }
 
+    /// gsStaticNewton::indicator() and stabilityVec() on Kind (eigenvalues
+    /// {-1,3,4,6}, one negative pivot), in four configurations.
+    /// (a) Before initialize() the solver is not yet created: gsStaticNewton sets
+    /// the determinant method (m_stabilityMethod = 0, overriding the option
+    /// default Eigenvalue), and the pointer to the solver is assigned only in
+    /// getOptions(), which initialize() calls; the dynamic_cast to an LDLT
+    /// therefore fails and a local LDLT is used, giving one negative pivot.
+    /// (b) BifurcationMethod 1 gives the smallest eigenvalue, -1, to 1e-12
+    /// (eigenvalues are O(1), round-off ~1e-15).
+    /// (c) BifurcationMethod 0 with the SimplicialLDLT solver returns the pivots
+    /// of the facade's own factorization, which are bitwise those of a fresh
+    /// SimplicialLDLT of the same matrix (CHECK_EQUAL).
+    /// (d) BifurcationMethod 0 with CGDiagonal, which has no pivots: the facade
+    /// falls back to a local LDLT through gsStabilityAnalysis, again one negative
+    /// pivot.
     TEST(StabilityAnalysis_StaticFacade)
     {
         const gsSparseMatrix<real_t> Kind = stabilityKind();

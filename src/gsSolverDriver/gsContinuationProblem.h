@@ -112,7 +112,14 @@ struct gsDynamicProblem : public gsContinuationProblem<T>
     explicit gsDynamicProblem(const gsContinuationProblem<T>& P) : gsContinuationProblem<T>(P) {}
 
     Mass_t         mass;          ///< Required
-    Damping_t      damping;       ///< Optional; empty means \f$C = 0\f$ and \f$F_d = 0\f$
+    /// Optional damping tangent \f$C = \partial F_d/\partial V\f$. If empty,
+    /// C is left out of the iteration matrix and \f$F_d\f$ comes from
+    /// <tt>dampingForce</tt>; with both empty, \f$C = 0\f$ and \f$F_d = 0\f$.
+    /// With <tt>dampingForce</tt> set and <tt>damping</tt> empty, the residual
+    /// is unchanged, so a converged step is the same point, but when \f$F_d\f$
+    /// depends on V the iteration matrix misses \f$\partial F_d/\partial V\f$
+    /// and Newton converges more slowly (no longer quadratically).
+    Damping_t      damping;
     DampingForce_t dampingForce;  ///< Optional; empty means \f$F_d = C V\f$ (C from <tt>damping</tt> at the same evaluation)
 };
 
