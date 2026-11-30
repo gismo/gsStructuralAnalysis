@@ -17,6 +17,7 @@
 #include <gsNurbs/gsKnotVector.h>
 #include <gsIO/gsOptionList.h>
 #include <gsDomain/gsKdNode.h>
+#include <gsStructuralAnalysis/src/gsALMSolvers/gsAPALMData.h>
 #include <queue>
 
 namespace gismo

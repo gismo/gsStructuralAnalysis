@@ -57,8 +57,9 @@ namespace gismo
 
     An initial guess (see setInitialGuess) is applied as the previous increment
     \f$(U_{guess}-U,\ \lambda_{guess}-\lambda)\f$ of the secant predictor and is
-    not cleared: it is applied again at every step while it differs from the
-    present point.
+    cleared by the step that uses it. A guess that differs from the current
+    point only in \f$\lambda\f$ is discarded (cleared, and the step is a regular
+    step), because a secant predictor with \f$\Delta U=0\f$ does not converge.
 
     \tparam T coefficient type
 
@@ -138,6 +139,9 @@ protected:
 
     /// Forgets the frozen scaling: initialize() starts a new run
     virtual void initMethods();
+
+    /// See gsALMBase; the guess is cleared once it is used; a guess that differs only in \f$\lambda\f$ is discarded
+    virtual void applyInitialGuess(const gsVector<T> & Uguess, T Lguess);
 
     /// See gsALMBase; adds "Scaling"
     virtual void defaultOptions();

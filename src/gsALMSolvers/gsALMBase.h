@@ -169,7 +169,7 @@ public:
        previous value. With the method Nothing no extra work is done.
 
        If \a setInitialGuess was called with a guess that differs from the
-       current point, the guess is applied before the step by
+       current point in \f$\lambda\f$ or in \f$U\f$, the guess is applied before the step by
        \a applyInitialGuess.
 
        If a callback was set with \a onStepAccepted, it is called after every
@@ -208,8 +208,16 @@ public:
     /// True if the Arc Length method converged
     virtual bool converged() const {return m_converged;}
 
-    /// Returns the number of Newton iterations performed
+    /// Returns the number of corrector iterations of the last step.
+    /// After computeSingularPoint it still holds the count of the last
+    /// corrector solve made by a step (with "SingularPointComputeTolB" > 0,
+    /// that of the last bisection trial step); the extended-system iteration
+    /// does not change it, see numExtendedIterations().
     virtual index_t numIterations() const { return m_numIterations;}
+
+    /// Returns the number of iterations of the last extended-system solve of
+    /// computeSingularPoint (0 before the first one)
+    virtual index_t numExtendedIterations() const { return m_numExtIterations;}
 
     /// Returns the tolerance value used
     virtual T tolerance() const {return m_tolerance;}
@@ -688,6 +696,10 @@ protected:
     /// Compute the residual error norms
     virtual void computeResidualNorms();
 
+    /// Compute the residual error norms; \a first selects whether the
+    /// reference norms are defined (first iteration) or reused
+    void computeResidualNorms(bool first);
+
     /// Compute and factorize the jacobian matrix at the displacement \a U for
     /// the trial increment \a m_DeltaL, i.e. at the load factor \a m_L + \a m_DeltaL
     /// (use \a _computeJacobianAt for a given load factor). Without legacy
@@ -821,6 +833,9 @@ public:
 
     /// Number of Arc Length iterations performed
     index_t m_numIterations;
+
+    /// Number of iterations of the last extended-system solve (computeSingularPoint)
+    index_t m_numExtIterations;
 
     /// Maximum number of Arc Length iterations allowed
     index_t m_maxIterations;

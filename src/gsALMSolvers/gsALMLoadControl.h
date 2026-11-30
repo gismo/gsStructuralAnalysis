@@ -33,7 +33,9 @@ namespace gismo
     \a Lguess: the step is made with \f$\Delta\lambda=\lambda_{guess}-\lambda\f$
     and the guess is cleared once that step succeeds. The step length is that of
     the controller before the guess step and adapts to the iterations of the
-    guess step as to those of a regular step.
+    guess step as to those of a regular step. A guess whose load equals the
+    current load (it differs only in \f$U\f$) is discarded: it is cleared and
+    the step is a regular step.
 
     \tparam T coefficient type
 
@@ -103,7 +105,8 @@ public:
 protected:
 
     /// Uses \a Lguess as the load increment of the next step: the step length
-    /// of the controller is replaced by \f$\lambda_{guess}-\lambda\f$ until the step is over
+    /// of the controller is replaced by \f$\lambda_{guess}-\lambda\f$ until the step is over.
+    /// A guess with \a Lguess equal to the current load is cleared instead.
     virtual void applyInitialGuess(const gsVector<T> & Uguess, T Lguess);
 
 private:

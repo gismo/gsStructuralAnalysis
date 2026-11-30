@@ -1,37 +1,21 @@
-/** @file gsThinShellAssembler_test.cpp
+/** @file gsStaticSolver_test.cpp
 
-    @brief Provides unittests for the gsThinShellAssembler class
+    @brief Tests of the static solvers gsStaticNewton, gsStaticDR,
+    gsStaticComposite and gsControlDisplacement
 
-    * Balloon: unit-test based on a hyperelastic balloon inflated by a follower pressure.
-               This test allows to test the follower pressure as well as the hyperelastic material models (incompressible)
+    * UAT: a uni-axial tension test of a hyperelastic Kirchhoff-Love shell
+      (needs gsKLShell), solved by Newton and by dynamic relaxation followed by
+      Newton, and compared to the analytical solution. The variants that use
+      gsHLBFGS run only when gsHLBFGS is enabled.
+    * No commit: a solve that ends NotConverged, or whose residual throws,
+      leaves the solution as it was, for the solvers and for their facades.
+    * Displacement control: gsControlDisplacement equals gsContinuationDriver
+      with a gsLoadConstraint, and a linear Dirichlet ramp takes one update per
+      step.
 
-    * UAT:     unit-test based on a uni-axial tension test
-               This test allows to test the hyperelastic material models (incompressible and compressible)
-
-    * Modal:   unit-test based on a modal analysis
-               This test allows to test the mass matrix and the compressible material model
-
-
-    == BASIC REFERENCE ==
-         - TEST(NAME_OF_TEST) { body_of_test }
-         - TEST_FIXTURE(NAME_OF_FIXTURE,NAME_OF_TEST){ body_of_test }
-
-    == CHECK MACRO REFERENCE ==
-         - CHECK(EXPR);
-         - CHECK_EQUAL(EXPECTED,ACTUAL);
-         - CHECK_CLOSE(EXPECTED,ACTUAL,EPSILON);
-         - CHECK_ARRAY_EQUAL(EXPECTED,ACTUAL,LENGTH);
-         - CHECK_ARRAY_CLOSE(EXPECTED,ACTUAL,LENGTH,EPSILON);
-         - CHECK_ARRAY2D_EQUAL(EXPECTED,ACTUAL,ROWCOUNT,COLCOUNT);
-         - CHECK_ARRAY2D_CLOSE(EXPECTED,ACTUAL,ROWCOUNT,COLCOUNT,EPSILON);
-         - CHECK_THROW(EXPR,EXCEPTION_TYPE_EXPECTED);
-
-    == TIME CONSTRAINTS ==
-         - UNITTEST_TIME_CONSTRAINT(TIME_IN_MILLISECONDS);
-         - UNITTEST_TIME_CONSTRAINT_EXEMPT();
-
-    == MORE INFO ==
-         See: https://unittest-cpp.github.io/
+    This Source Code Form is subject to the terms of the Mozilla Public
+    License, v. 2.0. If a copy of the MPL was not distributed with this
+    file, You can obtain one at http://mozilla.org/MPL/2.0/.
 
     Author(s): H.M.Verhelst (2019 - ..., TU Delft)
  **/
@@ -145,7 +129,7 @@ SUITE(gsStaticSolver_test)                 // The suite should have the same nam
             mp.degreeElevate(numElevate);
 
         // h-refine
-        for (int r =0; r < numRefine; ++r)
+        for (index_t r =0; r < numRefine; ++r)
             mp.uniformRefine();
 
         mp_def = mp;

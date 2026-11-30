@@ -1089,7 +1089,6 @@ int main (int argc, char** argv)
       gsInfo<<"Load step "<< k<<"\n";
       // assembler->constructSolution(solVector,solution);
       gsStatus status = arcLength->step();
-      // Read now: computeSingularPoint below reuses the iteration counter
       index_t csvIts = arcLength->numIterations();
 
       // gsInfo<<"m_U = "<<arcLength->solutionU()<<"\n";

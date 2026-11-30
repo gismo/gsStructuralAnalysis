@@ -26,10 +26,16 @@ void gsALMLoadControl<T>::_install()
 }
 
 // The load constraint takes the load increment from the step length of the
-// controller, so the guess step replaces the length for one step.
+// controller, so the guess step replaces the length for one step. A guess with
+// the load of the current point carries no load increment and is discarded.
 template <class T>
 void gsALMLoadControl<T>::applyInitialGuess(const gsVector<T> & /*Uguess*/, T Lguess)
 {
+    if ((Lguess - this->m_L) == 0)
+    {
+        this->m_Uguess.resize(0);
+        return;
+    }
     if (!m_guessStep)
     {
         m_savedController = this->driver().controller();

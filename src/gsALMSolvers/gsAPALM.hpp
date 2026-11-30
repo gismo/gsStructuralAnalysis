@@ -162,7 +162,9 @@ void gsAPALM<T>::serialSolve(index_t Nsteps)
     // A start with a previous point of its own (a normal-form branch starts from
     // its first point, with the bifurcation point as previous) steps with the
     // secant history start - previous
-    const bool ownPrevious = bisected && (Lprev!=L0 || Uprev.rows()!=U0.rows() || (Uprev-U0).norm()>0);
+    // (compared in the state space; an incomparable pair counts as different)
+    gsVector<T> d;
+    const bool ownPrevious = bisected && (Lprev != L0 || !m_ALM->solutionDifference(Uprev, U0, d) || d.norm() > 0);
     m_starts.pop();
     T s = 0;
 

@@ -615,6 +615,14 @@ SUITE(gsSolverDriver_test)
     // 1. Self-tests of the checkers (negative controls of the suite)
     // ------------------------------------------------------------------
 
+    /// Self-test of contractViolation (its doc lists the clauses 1-6) and the
+    /// negative control that makes the contract checks of the other tests
+    /// meaningful: a checker that accepted every log would pass them all. Three
+    /// groups. Four valid logs of the stateful path return the empty string.
+    /// Nine logs, each breaking one clause (the comment beside each entry of
+    /// bad[] names which), return a non-empty description. With pureStep =
+    /// true, "irSacAe" passes, and a log without the import or with two exports
+    /// fails.
     TEST(Checker_contract_rejects_bad_logs)
     {
         CHECK_EQUAL(std::string(), contractViolation("trSaaacA", false));
@@ -1229,6 +1237,17 @@ SUITE(gsSolverDriver_test)
     // 5. Reference trajectories through the driver
     // ------------------------------------------------------------------
 
+    /// The four load-control trajectories of gsStage0TrussReferences.h
+    /// (AdaptiveLength x Quasi = A0/A1 x Q0/Q1), reproduced through
+    /// gsContinuationDriver with a gsLoadConstraint by runT1Cell. The reference
+    /// arrays were recorded by gsALMSolver_test with GSSA_STAGE0_PRINT=1 on
+    /// 2026-10-03 (gsStructuralAnalysis b5ec853); the final rows of
+    /// T1_LoadControl_A0_Q1 and T1_LoadControl_A1_Q0 were re-recorded on
+    /// 2026-10-05 (gsStage0TrussReferences.h; load control ds = 0.07, the load
+    /// increment, N = 20, t1Params). With AdaptiveLength the gated prefix ends
+    /// at the first boundary step; for load control it ends at the first step
+    /// whose target is within 1e-2 of lambda_max. The gate and the contract
+    /// checks are those described for Driver_T1_Riks.
     TEST(Driver_T1_LoadControl)
     {
         UNITTEST_TIME_CONSTRAINT(1000);
@@ -1242,18 +1261,18 @@ SUITE(gsSolverDriver_test)
     /// x Quasi = A0/A1 x Q0/Q1), reproduced through gsContinuationDriver with a
     /// gsRiksConstraint by runT1Cell. The reference arrays were recorded by
     /// gsALMSolver_test from the classic gsALMRiks with GSSA_STAGE0_PRINT=1 on
-    /// 2026-10-05 (gsStage0TrussReferences.h, block above T1_Riks_A0_Q0;
-    /// ds = 0.05, N = 40, t1Params). The gate (driverGate) compares the status
-    /// and the values L and |U| of the first meta.gated rows to
-    /// 1e-8*max(|ref|,1) (the problem is nondimensional with lambda_max = 1,
-    /// hence the max with 1), the iteration
-    /// counts of the non-boundary rows when meta.gateIterations, and the
-    /// recording length unless meta.fragile. The tolerance 1e-8 sits above the
-    /// recording tolerance TolF = TolU = 1e-10: a step whose iteration count
-    /// flips moves L and |U| by about one last Newton correction, which stays
-    /// below 1e-8. runT1Cell also checks the state-space contract of the whole
-    /// run: no export or import on the stateful path, one A event per Success,
-    /// and one factorization per Jacobian.
+    /// 2026-10-05 (gsStage0TrussReferences.h, block above T1_Riks_A0_Q0; ds =
+    /// 0.05, N = 40, t1Params). The gate (driverGate) compares the status and
+    /// the values L and |U| of the first meta.gated rows to 1e-8*max(|ref|,1)
+    /// (the problem is nondimensional with lambda_max = 1, hence the max with
+    /// 1), the iteration counts of the non-boundary rows when
+    /// meta.gateIterations, and the recording length unless meta.fragile. The
+    /// tolerance 1e-8 sits above the recording tolerance TolF = TolU = 1e-10: a
+    /// step whose iteration count flips moves L and |U| by about one last
+    /// Newton correction, which stays below 1e-8. runT1Cell also checks the
+    /// state-space contract of the whole run: no export or import on the
+    /// stateful path, one A event per Success, and one factorization per
+    /// Jacobian.
     TEST(Driver_T1_Riks)
     {
         UNITTEST_TIME_CONSTRAINT(1000);
@@ -1471,6 +1490,78 @@ SUITE(gsSolverDriver_test)
         CHECK(s.solve(b, x));
         CHECK_CLOSE(0.25, x[0], 1e-14);
         CHECK_CLOSE(0.25, x[1], 1e-14);
+    }
+
+    /// With and without equilibration the tangent solver solves a badly scaled
+    /// SPD system to the accuracy of a dense solve. A = S B S, with B the SPD
+    /// tridiagonal (-1, 4, -1) matrix of order 8 (diagonally dominant, so
+    /// kappa_2(B) < 3) and S = diag(10^(-3 + 6 i/7)): the diagonal of A spans
+    /// 12 orders of magnitude. The right-hand side is b = A x0 with
+    /// x0_i = 1/s_i, and the reference x_ref is the dense LDL^T solve of A.
+    /// The error is measured in the S-weighted norm ||S (x - x_ref)||_inf /
+    /// ||S x_ref||_inf: symmetric diagonal scaling does not change the accuracy
+    /// of a Cholesky-type factorization of an SPD matrix, whose forward error
+    /// is governed by the condition number after diagonal equilibration (here
+    /// D = diag(1/sqrt(A_ii)) = (2S)^-1 maps A onto B/4, so the factorization
+    /// of A is as accurate as that of B). This gives about n kappa_2(B) u, a
+    /// few tens of machine epsilons; the tolerance of 1e5 epsilon (2e-11 in
+    /// double) leaves three orders of margin and still fails for a solution
+    /// that is not scaled back (y_i = 2 s_i x_i, an error of
+    /// max |2 s_i - 1| = 1999 in this norm).
+    TEST(TangentSolver_equilibrate_badly_scaled)
+    {
+        const index_t n = 8;
+        gsVector<real_t> s(n), x0(n);
+        for (index_t i = 0; i != n; ++i)
+        {
+            s[i]  = math::pow(real_t(10), real_t(-3) + real_t(6) * real_t(i) / real_t(n - 1));
+            x0[i] = real_t(1) / s[i];
+        }
+        gsSparseMatrix<real_t> A(n, n);
+        for (index_t i = 0; i != n; ++i)
+        {
+            A.insert(i, i) = real_t(4) * s[i] * s[i];
+            if (i + 1 != n)
+            {
+                A.insert(i, i + 1) = -s[i] * s[i + 1];
+                A.insert(i + 1, i) = -s[i] * s[i + 1];
+            }
+        }
+        A.makeCompressed();
+        // Premise: the scaling is strong enough to matter. The diagonal spreads
+        // by exactly 1e12 in exact arithmetic; the bound keeps a decade of
+        // margin so that rounding of the powers of ten cannot flip the check.
+        CHECK(A.diagonal().maxCoeff() / A.diagonal().minCoeff() >= real_t(1e11));
+
+        const gsVector<real_t> b = A * x0;
+        const gsMatrix<real_t> Ad = A.toDense();
+        const gsVector<real_t> xRef = Ad.ldlt().solve(b);
+        const real_t refNorm = (s.asDiagonal() * xRef).cwiseAbs().maxCoeff();
+        const real_t tol = real_t(1e5) * math::limits::epsilon();
+
+        real_t pivotSpread[2] = {0, 0};
+        for (index_t eq = 0; eq != 2; ++eq)
+        {
+            gsTangentSolver<real_t> solver;
+            solver.setEquilibrate(eq == 1);
+            gsVector<real_t> x, D;
+            CHECK(solver.factorize(A, 1));
+            CHECK(solver.solve(b, x));
+            CHECK(solver.pivots(D));
+            if (x.size() == n)
+            {
+                const real_t err = (s.asDiagonal() * (x - xRef)).cwiseAbs().maxCoeff() / refNorm;
+                gsInfo << "TangentSolver equilibrate " << eq << ": weighted error " << err << "\n";
+                CHECK(err <= tol);
+            }
+            else
+                CHECK_EQUAL(n, x.size());
+            pivotSpread[eq] = D.cwiseAbs().maxCoeff() / D.cwiseAbs().minCoeff();
+        }
+        // The switch took effect: the pivots of D K D have a spread of the order of
+        // kappa(B), those of K itself follow the 1e12 spread of the diagonal
+        CHECK(pivotSpread[1] < real_t(1e3));
+        CHECK(pivotSpread[0] > real_t(1e6));
     }
 
     // ------------------------------------------------------------------

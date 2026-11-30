@@ -706,6 +706,8 @@ SUITE(gsALMSolver_test)
                 }
                 else
                 {
+                    // phi was frozen by the first step and is only read back afterwards, with no
+                    // arithmetic in between, so the value is the stored copy.
                     CHECK(setup.solver.phi() == phi0);
                     ++checked;
                 }
@@ -790,6 +792,8 @@ SUITE(gsALMSolver_test)
             {
                 if (k == 0)
                     phi0 = X.solver.phi();
+                // phi was frozen by the first step and is only read back afterwards, with no
+                // arithmetic in between, so the value is the stored copy.
                 CHECK(X.solver.phi() == phi0);
                 ++nSame;
             }
@@ -835,6 +839,8 @@ SUITE(gsALMSolver_test)
         A.solver.setSolution(U10, L10);
         A.solver.setPrevious(U9, L9);
         const gsStatus stA = A.solver.step();
+        // Both solvers restart from the same U10, L10, U9, L9 and take the same first
+        // step, so phi comes out of identical operations and the bits agree.
         CHECK(A.solver.phi() == Y.solver.phi());
         CHECK_CLOSE(Y.solver.solutionL(),        A.solver.solutionL(),        1e-14*math::abs(Y.solver.solutionL()));
         CHECK_CLOSE(Y.solver.solutionU().norm(), A.solver.solutionU().norm(), 1e-14*Y.solver.solutionU().norm());
@@ -876,6 +882,8 @@ SUITE(gsALMSolver_test)
             {
                 const gsStatus st = setup.solver.step();
                 CHECK(st == gsStatus::Success);
+                // phi was frozen by the first step and is only read back afterwards, with no
+                // arithmetic in between, so the value is the stored copy.
                 CHECK(setup.solver.phi() == phi0);
             }
         }
@@ -905,6 +913,8 @@ SUITE(gsALMSolver_test)
                 for (index_t j = 0; j < 3; ++j)
                 {
                     setup.solver.step();
+                    // phi was frozen by the first step and is only read back afterwards, with no
+                    // arithmetic in between, so the value is the stored copy.
                     CHECK(setup.solver.phi() == phi0);
                 }
             }
@@ -1468,6 +1478,7 @@ SUITE(gsALMSolver_test)
             p = b.frozenScaling();
             CHECK(b.hasFrozenScaling());
             CHECK(p > 0);
+            // The getter returns the stored value p a second time, with no arithmetic.
             CHECK_EQUAL(p, A.solver.frozenScaling());
         }
 
@@ -1477,8 +1488,11 @@ SUITE(gsALMSolver_test)
             gsALMBase<real_t> & b = B.solver;
             b.setFrozenScaling(real_t(1.5)*p);
             CHECK(B.solver.hasFrozenScaling());
+            // The setter stores 1.5*p and the getter reads it back; the expected value is
+            // the same product of the same operands, so the bits agree.
             CHECK_EQUAL(real_t(1.5)*p, B.solver.frozenScaling());
             CHECK(b.step() == gsStatus::Success);
+            // The first step keeps the imposed value, so it is still the stored copy.
             CHECK_EQUAL(real_t(1.5)*p, b.frozenScaling());
         }
 
@@ -1534,11 +1548,15 @@ SUITE(gsALMSolver_test)
             CHECK_EQUAL(cy.size(), cx.size());
             for (size_t k = 0; k < rx.size() && k < ry.size(); ++k)
             {
+                // The setter is ignored, so Rx and Ry run the same preset on the same input
+                // with the same operations, and the bits agree.
                 CHECK_EQUAL(ry[k].first,  rx[k].first);
                 CHECK_EQUAL(ry[k].second, rx[k].second);
             }
             for (size_t k = 0; k < cx.size() && k < cy.size(); ++k)
             {
+                // The setter is ignored, so Cx and Cy run the same preset on the same input
+                // with the same operations, and the bits agree.
                 CHECK_EQUAL(cy[k].first,  cx[k].first);
                 CHECK_EQUAL(cy[k].second, cx[k].second);
             }
@@ -1656,6 +1674,8 @@ SUITE(gsALMSolver_test)
             CHECK(b.step() == gsStatus::Success);
             const real_t len = b.getLength();
             const real_t d = b.distance(b.solutionDU(), b.solutionDL());
+            // d - d is exactly 0 for every finite d and NaN for an infinite or NaN d, so
+            // this exact comparison is a finiteness test.
             CHECK((d - d) == 0);
             CHECK(b.solutionDL() != 0);
             CHECK(b.solutionDU().norm() > 0);
@@ -1685,6 +1705,8 @@ SUITE(gsALMSolver_test)
         else
             ref = math::sqrt(v.dot(v) + FF*DL*DL);
         const real_t d = b.distance(v, DL);
+        // d - d is exactly 0 for every finite d and NaN for an infinite or NaN d, so
+        // this exact comparison is a finiteness test.
         CHECK((d - d) == 0);
         CHECK(d > 0);
         CHECK_CLOSE(ref, d, 1e-14*ref);
@@ -1705,6 +1727,8 @@ SUITE(gsALMSolver_test)
         b.setFrozenScaling(p);
         const real_t ref = math::sqrt(v.dot(v) + p*p*s.F.dot(s.F)*DL*DL);
         const real_t d = b.distance(v, DL);
+        // d - d is exactly 0 for every finite d and NaN for an infinite or NaN d, so
+        // this exact comparison is a finiteness test.
         CHECK((d - d) == 0);
         CHECK_CLOSE(ref, d, 1e-14*ref);
     }
@@ -1718,6 +1742,8 @@ SUITE(gsALMSolver_test)
         const real_t DL = 0.2;
         const real_t ref = math::sqrt(v.dot(v) + 0.25*s.F.dot(s.F)*DL*DL);
         const real_t d = s.solver.distance(v, DL);
+        // d - d is exactly 0 for every finite d and NaN for an infinite or NaN d, so
+        // this exact comparison is a finiteness test.
         CHECK((d - d) == 0);
         CHECK_CLOSE(ref, d, 1e-14*ref);
     }
@@ -1810,9 +1836,11 @@ SUITE(gsALMSolver_test)
             dL = math::max(dL, math::abs(b.solutionL() - ref[k + j].L));
         }
         if (frozen)
+        {
             // The imposed value is stored by the setter and never recomputed
             // while frozen.
             CHECK_EQUAL(phi, b.frozenScaling());
+        }
 
         // Without the frozen scaling the restarted run freezes its own, taken at the
         // restart point, which differs from that of the run it continues
@@ -1953,6 +1981,8 @@ SUITE(gsALMSolver_test)
             const real_t ind = base.indicator();
             const bool stable = base.isStable();
             CHECK(base.computeStability(true) == gsStatus::Success);
+            // The stored indicator and the fresh evaluation run the same stability
+            // computation at the same committed point, so the bits agree.
             CHECK_EQUAL(ind, base.indicator());
             CHECK_EQUAL(stable, base.isStable());
             worst = math::max(worst, math::abs(ind - base.indicator()));
@@ -2003,6 +2033,8 @@ SUITE(gsALMSolver_test)
                 CHECK_EQUAL(rig.jacLambda.size(), rig.jacState.size());
                 for (size_t i = 0; i < rig.jacLambda.size() && i < rig.jacState.size(); ++i)
                 {
+                    // The operators receive solutionL() and solutionU() themselves; the recorded
+                    // values are copies with no arithmetic in between.
                     CHECK(rig.jacLambda[i] == base.solutionL());
                     CHECK_EQUAL(base.solutionU().size(), rig.jacState[i].size());
                     CHECK((rig.jacState[i] - base.solutionU()).norm() == 0);
@@ -2140,6 +2172,8 @@ SUITE(gsALMSolver_test)
             CHECK(!b.stabilityChange());
             const real_t ind = b.indicator();
             b.computeStability(true);
+            // The stored indicator and the fresh evaluation run the same stability
+            // computation at the same committed point, so the bits agree.
             CHECK_EQUAL(ind, b.indicator());
         }
 
@@ -2564,6 +2598,8 @@ SUITE(gsALMSolver_test)
         p.B.switchBranch();
         const gsVector<real_t> ua = p.A.solutionU(), ub = p.B.solutionU();
         CHECK(ua.allFinite());
+        // A and B run the same operations on the same inputs (the augmented space only
+        // wraps the state vector), so the bits agree.
         CHECK(ua(0) == ub(0) && ua(1) == ub(1) && augValid(ub));
         CHECK(p.A.solutionL() == p.B.solutionL());
         const gsStatus sa = p.A.step();
@@ -2601,10 +2637,13 @@ SUITE(gsALMSolver_test)
         {
             CHECK_EQUAL(2, sa[i].first.size());
             CHECK(augValid(sb[i].first));
+            // Plain and augmented space run the same operations on the same inputs, so
+            // the flat solutions and their load factors agree bitwise.
             if (sa[i].first.size() == 2 && sb[i].first.size() == 3)
                 CHECK(sa[i].first(0) == sb[i].first(0) && sa[i].first(1) == sb[i].first(1));
             CHECK(sa[i].second == sb[i].second);
         }
+        // The times come from the same operations on both spaces, so the bits agree.
         for (size_t i = 0; i < ta.size() && i < tb.size(); ++i)
             CHECK(ta[i] == tb[i]);
         gsInfo << "Augmented-space apalm: " << sa.size() << " flat solutions, last time " << ta.back() << "\n";
@@ -2639,11 +2678,15 @@ SUITE(gsALMSolver_test)
         gsVector<real_t> dA, dB;
         CHECK(p.A.solutionDifference(a, b, dA));
         CHECK(p.B.solutionDifference(augExport(a), augExport(b), dB));
+        // dA is the plain difference a - b, dB the same subtraction forwarded through
+        // the space, so the bits agree.
         CHECK(dA == dB);
         CHECK(dA == a - b);
         const gsVector<real_t> sentinel = gsVector<real_t>::Constant(2, 3.0);
         gsVector<real_t> d = sentinel;
         CHECK(!p.B.solutionDifference(a, b, d));
+        // A refused call leaves the output untouched, so d still holds the literal
+        // sentinel it was initialised with.
         CHECK(d == sentinel);
     }
 
@@ -2689,6 +2732,7 @@ SUITE(gsALMSolver_test)
         // an exact export is accepted and the refused import left the state untouched
         CHECK(p.B.solutionU() == before);
         CHECK(p.augB.difference(Ua, Ub, d));
+        // The space subtracts the two heads, the same operation as the reference.
         CHECK(d == Ua.head(2) - Ub.head(2));
     }
 
@@ -2754,7 +2798,7 @@ SUITE(gsALMSolver_test)
             this->m_deltaL = 0.0;
             if (this->m_verbose)
                 this->_initOutputExtended();
-            for (this->m_numIterations = 0; this->m_numIterations < this->m_maxIterations; ++this->m_numIterations)
+            for (this->m_numExtIterations = 0; this->m_numExtIterations < this->m_maxIterations; ++this->m_numExtIterations)
             {
                 this->_extendedSystemIteration();
                 this->m_DeltaU += this->m_deltaU;
@@ -2765,7 +2809,7 @@ SUITE(gsALMSolver_test)
                 this->factorizeMatrix(this->m_jacMat);
                 this->m_residueKTPhi = (this->m_jacMat*(this->m_V+this->m_DeltaV)).norm();
                 this->m_resVec = this->computeResidual(this->m_U+this->m_DeltaU, this->m_L+this->m_DeltaL);
-                this->computeResidualNorms();
+                this->computeResidualNorms(this->m_numExtIterations == 0);
                 if (this->m_verbose)
                     this->_stepOutputExtended();
 
@@ -2776,7 +2820,7 @@ SUITE(gsALMSolver_test)
                     gsInfo<<"Iterations finished. U.norm() = "<<this->m_U.norm()<<"\t L = "<<this->m_L<<"\n";
                     break;
                 }
-                if (this->m_numIterations == this->m_maxIterations-1)
+                if (this->m_numExtIterations == this->m_maxIterations-1)
                 {
                     gsInfo<<"Warning: Extended iterations did not converge! \n";
                     if (this->m_SPfail==1)
@@ -2950,6 +2994,9 @@ SUITE(gsALMSolver_test)
             CHECK(singularMarch(A.solver, UA, LA));
             CHECK(singularMarch(B.solver, UB, LB));
             CHECK(singularBitEqual(UA, UB));
+            // The march runs before computeSingularPoint, whose stock and legacy versions
+            // are the only difference between A and B, so the marches are the same
+            // operations on the same input and the load factors agree bitwise.
             CHECK(LA == LB);
 
             // the eigenvector estimate that computeSingularPoint starts from
@@ -2963,11 +3010,11 @@ SUITE(gsALMSolver_test)
             B.rec = false;
 
             CHECK(stA == stB);
-            CHECK_EQUAL(A.solver.numIterations(), B.solver.numIterations());
+            CHECK_EQUAL(A.solver.numExtendedIterations(), B.solver.numExtendedIterations());
             // at row 0 the increments vanish, so both finite-difference orderings coincide;
             // the comparison only sees a difference from row 1 on
-            CHECK(A.solver.numIterations() >= 2);
-            const index_t rows = A.solver.numIterations() + 1;
+            CHECK(A.solver.numExtendedIterations() >= 2);
+            const index_t rows = A.solver.numExtendedIterations() + 1;
             // every row evaluates the Jacobian twice (tangent and finite-difference point) and
             // the residual at least once
             CHECK(static_cast<index_t>(A.jacPts.size()) > rows);
@@ -2980,6 +3027,8 @@ SUITE(gsALMSolver_test)
             for (size_t k = 0; k < A.resPts.size() && k < B.resPts.size(); ++k)
             {
                 CHECK(singularBitEqual(A.resPts[k].first, B.resPts[k].first));
+                // Both iterations evaluate the residual at bitwise the same points, so the
+                // load factor stored with each recorded point is the same value.
                 CHECK(A.resPts[k].second == B.resPts[k].second);
             }
 
@@ -3002,10 +3051,14 @@ SUITE(gsALMSolver_test)
             A.solver.switchBranch();
             B.solver.switchBranch();
             CHECK(singularBitEqual(A.solver.solutionU(), B.solver.solutionU()));
+            // switchBranch applies the same operations to the bitwise equal states checked
+            // above, so the load factors agree exactly.
             CHECK(A.solver.solutionL() == B.solver.solutionL());
 
             CHECK(A.solver.step() == B.solver.step());
             CHECK(singularBitEqual(A.solver.solutionU(), B.solver.solutionU()));
+            // The next step starts from bitwise equal states and runs the same operations,
+            // so the load factors agree exactly.
             CHECK(A.solver.solutionL() == B.solver.solutionL());
         }
     }
@@ -3027,7 +3080,7 @@ SUITE(gsALMSolver_test)
 
             const gsStatus st = b.computeSingularPoint(Uold, Lold, false, false, false);
             CHECK(st == gsStatus::Success);
-            CHECK(b.numIterations() + 1 <= 3);
+            CHECK(b.numExtendedIterations() + 1 <= 3);
 
             // the exact limit load, and the residual of the equilibrium equations at the result
             CHECK_CLOSE(s.truss.lambdaMax(), b.solutionL(), 1e-9);
@@ -3036,11 +3089,67 @@ SUITE(gsALMSolver_test)
             CHECK(Rv.norm() <= 1e-10);
 
             std::ostringstream os;
-            os << "Facade singular point truss, bif " << bif << ": rows = " << b.numIterations() + 1
+            os << "Facade singular point truss, bif " << bif << ": rows = " << b.numExtendedIterations() + 1
                << ", lambda = " << std::setprecision(17) << b.solutionL()
                << ", |U| = " << b.solutionU().norm()
                << ", |w - wLimit| = " << math::abs(b.solutionU()[0] - s.truss.wLimit()) << "\n";
             gsInfo << os.str();
+        }
+    }
+
+    /// computeSingularPoint reports its own iteration count and leaves the
+    /// corrector count of the last step alone: with bisection off,
+    /// numIterations() read after it is the value it had after the last step(),
+    /// and numExtendedIterations() is the index of the extended row that
+    /// converged. (1) At the defaults the solve converges; the extended count
+    /// differs from the step count, so the two cannot be one shared counter.
+    /// (2) With MaxIter 2 the extended loop runs rows 0 and 1 and stops at
+    /// index 1 (the same count as in Facade_singular_point_failure_modes).
+    TEST(Facade_singular_point_keeps_step_iterations)
+    {
+        // (1) converging solve
+        {
+            FacadeSetup<gsALMRiks<real_t> > s(0.05, false, 1);
+            gsALMBase<real_t> & b = s.solver;
+            gsVector<real_t> Uold;
+            real_t Lold = 0;
+            CHECK(singularMarch(b, Uold, Lold));
+            const index_t n = b.numIterations();
+            b.isBifurcation(true);
+            CHECK_EQUAL(n, b.numIterations());
+
+            const gsStatus st = b.computeSingularPoint(Uold, Lold, false, false, false);
+            CHECK(st == gsStatus::Success);
+            // The step count survives the extended solve
+            CHECK_EQUAL(n, b.numIterations());
+            // Three rows at most, as in Facade_singular_point_truss_defaults
+            CHECK(b.numExtendedIterations() + 1 <= 3);
+            // Premise: the two counts differ, so one shared counter would be caught above
+            CHECK(b.numExtendedIterations() != n);
+            gsInfo << "Facade singular point keeps step iterations: step count " << n
+                   << ", extended count " << b.numExtendedIterations() << "\n";
+        }
+
+        // (2) the extended loop stops at its row limit
+        {
+            FacadeSetup<gsALMRiks<real_t> > s(0.05, false, 1);
+            gsALMBase<real_t> & b = s.solver;
+            gsVector<real_t> Uold;
+            real_t Lold = 0;
+            CHECK(singularMarch(b, Uold, Lold));
+            const index_t n = b.numIterations();
+            b.isBifurcation(true);
+
+            // The march needs the default MaxIter, so the limit is set after it
+            b.options().setInt("MaxIter", 2);
+            b.options().setInt("SingularPointFailure", 0);
+            b.applyOptions();
+            const gsStatus st = b.computeSingularPoint(Uold, Lold, false, false, false);
+            CHECK(st == gsStatus::NotConverged);
+            CHECK_EQUAL(1, b.numExtendedIterations());
+            CHECK_EQUAL(n, b.numIterations());
+            gsInfo << "Facade singular point keeps step iterations, MaxIter 2: step count " << n
+                   << ", extended count " << b.numExtendedIterations() << "\n";
         }
     }
 
@@ -3077,13 +3186,15 @@ SUITE(gsALMSolver_test)
             b.options().setSwitch("SingularPointDivergenceGuard", false);
         b.applyOptions();
         CHECK(singularBitEqual(b.solutionU(), U0));
+        // applyOptions() leaves the state alone, so lambda is the stored value read
+        // back with no arithmetic.
         CHECK(b.solutionL() == L0);
         CHECK(singularBitEqual(b.solutionV(), V0));
 
         r.status = b.computeSingularPoint(r.Uold, r.Lold, sw, false, false);
         r.U   = b.solutionU();
         r.L   = b.solutionL();
-        r.its = b.numIterations();
+        r.its = b.numExtendedIterations();
         return r;
     }
     } // anonymous namespace
@@ -3101,6 +3212,8 @@ SUITE(gsALMSolver_test)
         CHECK(v1.status == gsStatus::NotConverged);
         CHECK(v1.its == 1);
         CHECK(singularBitEqual(v1.U, v1.Uold));
+        // SingularPointFailure 0 restores the start, so lambda is the stored copy of
+        // Lold.
         CHECK(v1.L == v1.Lold);
 
         // V2: guard on, keep the last iterate
@@ -3114,6 +3227,8 @@ SUITE(gsALMSolver_test)
         const SingularRun v3 = singularLimitedRun(2, 1, false, true);
         CHECK(v3.status == gsStatus::NotConverged);
         CHECK(v3.its == 1);
+        // The branch switch moves U only; both runs execute the same extended
+        // iteration on the same start, so lambda is the same bits.
         CHECK(v3.L == v2.L);
         CHECK_CLOSE(1e-3, (v3.U - v2.U).norm(), 1e-12);
 
@@ -3122,6 +3237,8 @@ SUITE(gsALMSolver_test)
         CHECK(v4.status == gsStatus::Success);
         CHECK(v4.its == 1);
         CHECK(singularBitEqual(v4.U, v2.U));
+        // The guard only changes the status; the extended iteration is the same
+        // operations on the same start, so lambda is the same bits.
         CHECK(v4.L == v2.L);
     }
 
@@ -3144,9 +3261,262 @@ SUITE(gsALMSolver_test)
         CHECK(rig.armedCalls > rig.nanAfter);
         CHECK(st == gsStatus::NotConverged);
         CHECK(singularBitEqual(rig.solver.solutionU(), Uold));
+        // The restored start is the stored copy of Lold.
         CHECK(rig.solver.solutionL() == Lold);
         gsInfo << "Facade singular point non-finite residual: status "
                << static_cast<int>(st) << ", armed residual calls = " << rig.armedCalls << "\n";
+    }
+
+    // ---- initial guess --------------------------------------------------
+
+    namespace
+    {
+    /// Counts the calls of applyInitialGuess of the preset S, so that "the guess
+    /// was applied" is observed directly instead of inferred from the result
+    template<class S>
+    class GuessCountProbe : public S
+    {
+    public:
+        using S::S;
+        index_t applied = 0;
+    protected:
+        void applyInitialGuess(const gsVector<real_t> & Ug, real_t Lg) override
+        {
+            ++applied;
+            S::applyInitialGuess(Ug, Lg);
+        }
+    };
+
+    /// Two identical solvers of the preset S (arc length 0.05, non-adaptive,
+    /// Newton) after three plain steps: the guided one G and the reference N.
+    /// U, L are the point after step 3, Uprev, Lprev the point after step 2.
+    /// Both twins run the same code on the same data, so, unless a guess acts
+    /// on G, their results are bitwise equal.
+    template<class S>
+    struct GuessTwins
+    {
+        T1Setup<GuessCountProbe<S> > G, N;
+        gsVector<real_t> Uprev, U;
+        real_t           Lprev, L;
+
+        GuessTwins()
+        : G(0.05, false, false, 1), N(0.05, false, false, 1), Lprev(0), L(0)
+        {
+            for (index_t k = 0; k < 3; ++k)
+            {
+                if (k == 2)
+                {
+                    Uprev = G.solver.solutionU();
+                    Lprev = G.solver.solutionL();
+                }
+                CHECK(G.solver.step() == gsStatus::Success);
+                CHECK(N.solver.step() == gsStatus::Success);
+            }
+            U = G.solver.solutionU();
+            L = G.solver.solutionL();
+        }
+    private:
+        GuessTwins(const GuessTwins &);
+        GuessTwins & operator=(const GuessTwins &);
+    };
+
+    /// Steps both twins once and checks that G ended exactly where N did: the
+    /// same status, the same load factor and the same displacement bytes (the
+    /// two solvers run the same code on the same data, so a rounding-level
+    /// deviation can only come from a guess acting on G). Returns the status of G.
+    template<class S>
+    gsStatus guessStepBoth(GuessTwins<S> & t, const char * name, const char * tag)
+    {
+        const gsStatus sg = t.G.solver.step();
+        const gsStatus sn = t.N.solver.step();
+        CHECK(sg == sn);
+        CHECK(t.G.solver.solutionL() == t.N.solver.solutionL());
+        CHECK(singularBitEqual(t.G.solver.solutionU(), t.N.solver.solutionU()));
+        std::ostringstream os;
+        os << name << " " << tag << ": status G " << t1StatusName(sg) << ", N " << t1StatusName(sn)
+           << ", iterations G " << t.G.solver.numIterations() << ", N " << t.N.solver.numIterations()
+           << ", lambda G " << std::setprecision(10) << t.G.solver.solutionL()
+           << ", N " << t.N.solver.solutionL() << "\n";
+        gsInfo << os.str();
+        return sg;
+    }
+
+    /// The guess (Ug, Lg) that differs from the point (U, L) of the twins only in lambda
+    /// (\a lambdaOnly) or only in U. The guess is chosen so that applying it moves the step
+    /// macroscopically: a point behind the path for the presets that take the guess as
+    /// the previous increment (Riks, consistent Crisfield) or as the load increment (load
+    /// control), and a point ahead of the path for Crisfield, which stores the negated
+    /// increment (gsALMCrisfield::applyInitialGuess).
+    template<class S>
+    void guessOf(const T1Preset preset, const bool lambdaOnly, const GuessTwins<S> & t,
+                 gsVector<real_t> & Ug, real_t & Lg)
+    {
+        Ug = t.U;
+        Lg = t.L;
+        if (lambdaOnly)
+        {
+            if (preset == LoadControl)
+                Lg = t.L + real_t(0.5) * real_t(0.05);   // half the load step
+            else if (preset == Crisfield)
+                Lg = 2 * t.L - t.Lprev;
+            else
+                Lg = t.L + real_t(0.03);
+        }
+        else
+            Ug = (preset == Crisfield) ? gsVector<real_t>(2 * t.U - t.Uprev) : t.Uprev;
+    }
+
+    /// The guess semantics of one preset, in five sub-checks on fresh twins:
+    /// (a) a guess equal to the current point is skipped; (b) a guess that
+    /// differs only in lambda is applied (Crisfield, load control) or
+    /// discarded (Riks, consistent Crisfield); (c) a guess that differs only
+    /// in U is applied (Riks, Crisfield, consistent Crisfield) or discarded
+    /// (load control); (d) a guess is used once.
+    template<class S>
+    void almGuessSemantics(const T1Preset preset, const char * name)
+    {
+        const bool discardsLambdaOnly = (preset == Riks || preset == ConsistentCrisfield);
+        const bool discardsUOnly      = (preset == LoadControl);
+        gsVector<real_t> Ug;
+        real_t Lg = 0;
+
+        // (a) The gate skips a guess equal to the point: one step, G == N, apply never called.
+        // A skipped guess is not cleared, so a second step would see it as different from the
+        // moved point; one step is the whole check.
+        {
+            GuessTwins<S> t;
+            t.G.solver.setInitialGuess(t.U, t.L);
+            guessStepBoth(t, name, "(a) equal guess");
+            CHECK_EQUAL(0, t.G.solver.applied);
+        }
+
+        // (b) a guess that differs from the point only in lambda
+        {
+            GuessTwins<S> t;
+            guessOf(preset, true, t, Ug, Lg);
+            t.G.solver.setInitialGuess(Ug, Lg);
+            if (discardsLambdaOnly)
+            {
+                // The secant predictor of a lambda-only history has dU = 0, which the relative
+                // update test cannot converge against; the guess is dropped and the following
+                // steps stay on the unguided path (G == N, all Success).
+                for (index_t k = 0; k < 3; ++k)
+                    CHECK(guessStepBoth(t, name, "(b) lambda-only guess, discarded") == gsStatus::Success);
+            }
+            else
+            {
+                const gsStatus sg = t.G.solver.step();
+                const gsStatus sn = t.N.solver.step();
+                CHECK_EQUAL(1, t.G.solver.applied);
+                CHECK(math::isfinite(t.G.solver.solutionL()));
+                CHECK(t.G.solver.solutionU().allFinite());
+                if (preset == LoadControl)
+                {
+                    // The load constraint prescribes the increment Lg - L (half the plain step) and
+                    // the corrector keeps it, so lambda ends at Lg up to rounding (10*T1_tol is a
+                    // loose bound); N ends a whole step on, 0.025 further, which 0.01 separates
+                    CHECK(sg == gsStatus::Success);
+                    CHECK_CLOSE(Lg, t.G.solver.solutionL(), 10 * T1_tol);
+                    CHECK(math::abs(t.G.solver.solutionL() - t.N.solver.solutionL()) > real_t(0.01));
+                }
+                std::ostringstream os;
+                os << name << " (b) lambda-only guess, applied: status G " << t1StatusName(sg) << ", N " << t1StatusName(sn)
+                   << ", lambda G " << std::setprecision(10) << t.G.solver.solutionL()
+                   << ", N " << t.N.solver.solutionL() << "\n";
+                gsInfo << os.str();
+            }
+        }
+
+        // (c) a guess that differs from the point only in U
+        {
+            GuessTwins<S> t;
+            guessOf(preset, false, t, Ug, Lg);
+            t.G.solver.setInitialGuess(Ug, Lg);
+            if (discardsUOnly)
+            {
+                // The load increment of the guess is zero, so the guess is dropped. A guess that is
+                // skipped but not cleared would fire at the next step: two steps are checked.
+                for (index_t k = 0; k < 2; ++k)
+                    CHECK(guessStepBoth(t, name, "(c) U-only guess, discarded") == gsStatus::Success);
+            }
+            else
+            {
+                const gsStatus sg = t.G.solver.step();
+                const gsStatus sn = t.N.solver.step();
+                CHECK_EQUAL(1, t.G.solver.applied);
+                CHECK(math::isfinite(t.G.solver.solutionL()));
+                CHECK(t.G.solver.solutionU().allFinite());
+                std::ostringstream os;
+                os << name << " (c) U-only guess, applied: status G " << t1StatusName(sg) << ", N " << t1StatusName(sn)
+                   << ", lambda G " << std::setprecision(10) << t.G.solver.solutionL()
+                   << ", N " << t.N.solver.solutionL() << "\n";
+                gsInfo << os.str();
+            }
+        }
+
+        // (d) a guess is used once. Both twins take the same guess, a point three steps ahead on
+        // the path (it differs from the current point in both parts, by far more than rounding);
+        // N then forgets the guess explicitly and G must have done the same by itself: G and N
+        // agree on the next step, and G applied the guess exactly once.
+        {
+            GuessTwins<S> t;
+            T1Setup<S> ahead(0.05, false, false, 1);
+            for (index_t k = 0; k < 6; ++k)
+                CHECK(ahead.solver.step() == gsStatus::Success);
+            t.G.solver.setInitialGuess(ahead.solver.solutionU(), ahead.solver.solutionL());
+            t.N.solver.setInitialGuess(ahead.solver.solutionU(), ahead.solver.solutionL());
+            CHECK(guessStepBoth(t, name, "(d) guided step") == gsStatus::Success);
+            t.N.solver.setInitialGuess(gsVector<real_t>(), 0);
+            guessStepBoth(t, name, "(d) step after the guided one");
+            CHECK_EQUAL(1, t.G.solver.applied);
+            CHECK_EQUAL(1, t.N.solver.applied);
+        }
+    }
+    } // anonymous namespace
+
+    /// The initial guess of Riks: (a) a guess equal to the point is skipped; (b)
+    /// a guess that differs only in lambda is discarded (a lambda-only secant
+    /// history has dU = 0 and the relative update test never converges against it),
+    /// so three steps stay on the unguided path; (c) a guess that differs only in U
+    /// is applied once; (d) a guess is used once. The reference of every
+    /// comparison is a twin solver without the guess, the premise of the
+    /// bitwise equalities being identical code paths.
+    TEST(ALMGuess_Riks)
+    {
+        UNITTEST_TIME_CONSTRAINT(1000);
+        almGuessSemantics<gsALMRiks<real_t> >(Riks, "ALMGuess_Riks");
+    }
+
+    /// The initial guess of Crisfield: (a) a guess equal to the point is skipped;
+    /// (b), (c) a guess that differs only in lambda, or only in U, is applied
+    /// (once) and gives a finite step; (d) a guess is used once. The reference of
+    /// the comparisons is a twin solver without the guess.
+    TEST(ALMGuess_Crisfield)
+    {
+        UNITTEST_TIME_CONSTRAINT(1000);
+        almGuessSemantics<gsALMCrisfield<real_t> >(Crisfield, "ALMGuess_Crisfield");
+    }
+
+    /// The initial guess of consistent Crisfield: as Riks (a lambda-only guess is
+    /// discarded, a U-only guess is applied once), and (d) the guess is cleared
+    /// by the step that uses it. The reference of the comparisons is a twin
+    /// solver without the guess.
+    TEST(ALMGuess_ConsistentCrisfield)
+    {
+        UNITTEST_TIME_CONSTRAINT(1000);
+        almGuessSemantics<gsALMConsistentCrisfield<real_t> >(ConsistentCrisfield, "ALMGuess_ConsistentCrisfield");
+    }
+
+    /// The initial guess of load control: (a) a guess equal to the point is
+    /// skipped; (b) a guess that differs only in lambda is applied as the load
+    /// increment of one step, so the step ends at the guess load (half the plain
+    /// load step); (c) a guess that differs only in U carries no load increment
+    /// and is discarded, so two steps stay on the unguided path; (d) a guess is
+    /// used once. The reference of the comparisons is a twin solver without the guess.
+    TEST(ALMGuess_LoadControl)
+    {
+        UNITTEST_TIME_CONSTRAINT(1000);
+        almGuessSemantics<gsALMLoadControl<real_t> >(LoadControl, "ALMGuess_LoadControl");
     }
 
     namespace
@@ -3306,10 +3676,13 @@ SUITE(gsALMSolver_test)
                     CHECK(inRange);
                     if (inRange)
                     {
+                        // The per-level views hold copies of the flat entries, with no arithmetic in
+                        // between, so times and load factors compare exactly.
                         CHECK(lvlTimes[l][i] == times[k]);
                         CHECK(lvlSols[l][i].second == sols[k].second);
                         const bool sameSize = lvlSols[l][i].first.size() == sols[k].first.size();
                         CHECK(sameSize);
+                        // The displacement vectors are copies as well.
                         if (sameSize)
                             CHECK(lvlSols[l][i].first == sols[k].first);
                     }
@@ -3559,6 +3932,8 @@ SUITE(gsALMSolver_test)
         CHECK(std::get<3>(job).first.size() == 2);
         if (std::get<2>(job).first.size() == 2 && std::get<3>(job).first.size() == 2)
         {
+            // addStartPoint stores start and prev as given and pop() returns them, so the
+            // values are copies.
             CHECK(std::get<2>(job).first == start.first);
             CHECK(std::get<2>(job).second == start.second);
             CHECK(std::get<3>(job).first == prev.first);
@@ -3572,8 +3947,57 @@ SUITE(gsALMSolver_test)
         CHECK(std::get<3>(job2).first.size() == 2);
         if (std::get<3>(job2).first.size() == 2)
         {
+            // Without a previous point the start itself is stored again, a copy.
             CHECK(std::get<3>(job2).first == start.first);
             CHECK(std::get<3>(job2).second == start.second);
+        }
+    }
+
+    namespace
+    {
+    /// gsAPALM with read access to its queue of start points
+    class ApalmStartProbe : public gsAPALM<real_t>
+    {
+    public:
+        using gsAPALM<real_t>::gsAPALM;
+        size_t numStarts() const { return m_starts.size(); }
+        const std::tuple<solution_t, real_t, bool, solution_t> & front() const { return m_starts.front(); }
+    };
+    } // anonymous namespace
+
+    /// initialize() on a solver that stands at a converged point with a nonzero
+    /// load factor queues exactly one start: the pair (solutionU(), solutionL())
+    /// of that point, the arc length of the solver, no bifurcation flag, and the
+    /// start itself as the previous point. The reference is the state of the
+    /// solver read through its own accessors before the call.
+    TEST(APALM_initialize_start_at_nonzero_load)
+    {
+        UNITTEST_TIME_CONSTRAINT(1000);
+        T1Setup<gsALMRiks<real_t> > s(0.05, false, false, 1);
+        for (index_t k = 0; k < 3; ++k)
+            CHECK(s.solver.step() == gsStatus::Success);
+        // Premise: the start load is not the default 0 that a hard-wired start would give
+        CHECK(s.solver.solutionL() != 0);
+
+        typedef std::pair<gsVector<real_t>, real_t> sol_t;
+        gsAPALMData<real_t, sol_t> data;
+        data.options().setInt("MaxLevel", 1);
+        data.options().setInt("Verbose", 0);
+        ApalmStartProbe ap(&s.solver, data);
+        ap.initialize();
+
+        CHECK_EQUAL(1u, ap.numStarts());
+        if (ap.numStarts() == 1)
+        {
+            const std::tuple<sol_t, real_t, bool, sol_t> & st = ap.front();
+            // The start is a copy of the solver state, so the comparisons are exact
+            CHECK(singularBitEqual(std::get<0>(st).first, s.solver.solutionU()));
+            CHECK(std::get<0>(st).second == s.solver.solutionL());
+            CHECK(std::get<1>(st) == s.solver.getLength());
+            CHECK(!std::get<2>(st));
+            // The previous point of an initial start is the start itself (a copy)
+            CHECK(singularBitEqual(std::get<3>(st).first, std::get<0>(st).first));
+            CHECK(std::get<3>(st).second == std::get<0>(st).second);
         }
     }
 
@@ -3651,6 +4075,8 @@ SUITE(gsALMSolver_test)
             CHECK(alm->branchSwitchPending());
             // the bifurcation point is committed again before the second half starts
             CHECK(alm->solutionU().size() == Uloc.size());
+            // The located state is recommitted from its stored copy, so U and lambda equal
+            // Uloc and Lloc exactly.
             if (alm->solutionU().size() == Uloc.size())
                 CHECK(alm->solutionU() == Uloc);
             CHECK(alm->solutionL() == Lloc);

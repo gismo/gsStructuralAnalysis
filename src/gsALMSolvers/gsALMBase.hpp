@@ -258,7 +258,13 @@ void gsALMBase<T>::computeResidual()
 template <class T>
 void gsALMBase<T>::computeResidualNorms()
 {
-  if (m_numIterations ==0 ) // then define the residual
+  computeResidualNorms(m_numIterations == 0);
+}
+
+template <class T>
+void gsALMBase<T>::computeResidualNorms(bool first)
+{
+  if (first) // then define the residual
   {
     // m_basisResidualF = m_resVec.norm();
     m_basisResidualF = ((m_L+m_DeltaL) * m_forcing).norm();
@@ -451,6 +457,7 @@ void gsALMBase<T>::_initMembers(bool readOptions)
 
   // initialize variables
   m_numIterations = 0;
+  m_numExtIterations = 0;
   this->defaultOptions();
   if (readOptions)
     gsALMBase<T>::getOptions();
@@ -849,11 +856,13 @@ gsStatus gsALMBase<T>::_stepDriver()
       m_driverDirty = false;
     }
 
-    // The guess is applied only if it differs from the current point in both L and
-    // (measured in the state space) U.
+    // The guess is applied only if it differs from the current point in L or
+    // (measured in the state space) in U; a guess the state space cannot compare
+    // with the current point is not applied.
     gsVector<T> dU;
     if (m_Uguess.rows()!=0 && m_Uguess.cols()!=0 && m_Uguess.size()==m_U.size()
-        && (m_Lguess-m_L)!=0 && this->solutionDifference(m_Uguess, m_U, dU) && dU.norm()!=0)
+        && this->solutionDifference(m_Uguess, m_U, dU)
+        && ((m_Lguess-m_L)!=0 || dU.norm()!=0))
       this->applyInitialGuess(m_Uguess, m_Lguess);
 
     st = m_driver->step();
@@ -1356,13 +1365,13 @@ bool gsALMBase<T>::_extendedSystemSolve(const gsVector<T> & U, const T L, const 
   };
   T guardStart = 0;
   T guardLast  = 0;
-  for (m_numIterations = 0; m_numIterations < m_maxIterations; ++m_numIterations)
+  for (m_numExtIterations = 0; m_numExtIterations < m_maxIterations; ++m_numExtIterations)
   {
     _extendedSystemIteration();
     if (m_SPGuard)
     {
       // m_resVec is still the residual at the start point in the first iteration
-      if (m_numIterations == 0)
+      if (m_numExtIterations == 0)
         guardStart = extendedResidual(m_basisResidualKTPhi, m_V);
       if (!std::isfinite(m_deltaL) || !std::isfinite(m_deltaU.norm()) || !std::isfinite(m_deltaV.norm()))
         return stopDiverged();
@@ -1381,7 +1390,7 @@ bool gsALMBase<T>::_extendedSystemSolve(const gsVector<T> & U, const T L, const 
     this->factorizeMatrix(m_jacMat);
     m_residueKTPhi = (m_jacMat*(m_V+m_DeltaV)).norm(); // /m_basisResidualKTPhi;
     m_resVec = this->computeResidual(W,m_L+m_DeltaL);
-    computeResidualNorms();
+    computeResidualNorms(m_numExtIterations == 0);
     if (m_verbose)
       _stepOutputExtended();
 
@@ -1402,7 +1411,7 @@ bool gsALMBase<T>::_extendedSystemSolve(const gsVector<T> & U, const T L, const 
       gsInfo<<"Iterations finished. U.norm() = "<<m_U.norm()<<"\t L = "<<m_L<<"\n";
       break;
     }
-    if (m_numIterations == m_maxIterations-1)
+    if (m_numExtIterations == m_maxIterations-1)
     {
       gsInfo<<"Warning: Extended iterations did not converge! \n";
       if (m_SPGuard && guardLast > guardStart)
@@ -2350,7 +2359,7 @@ template <class T>
 void gsALMBase<T>::_stepOutputExtended()
 {
   gsInfo<<"\t";
-  gsInfo<<std::setw(4)<<std::left<<m_numIterations;
+  gsInfo<<std::setw(4)<<std::left<<m_numExtIterations;
   gsInfo<<std::setw(17)<<std::left<<m_residueF;
   gsInfo<<std::setw(17)<<std::left<<m_residueU;
   gsInfo<<std::setw(17)<<std::left<<m_residueL;

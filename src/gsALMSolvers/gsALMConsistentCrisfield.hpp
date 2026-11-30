@@ -46,4 +46,19 @@ void gsALMConsistentCrisfield<T>::initMethods()
     m_cc->resetFrozenScaling();
 }
 
+template <class T>
+void gsALMConsistentCrisfield<T>::applyInitialGuess(const gsVector<T> & Uguess, T Lguess)
+{
+    // A guess with dU = 0 gives the secant predictor a zero displacement increment,
+    // against which the relative-update convergence test cannot converge.
+    gsVector<T> dU;
+    if (this->solutionDifference(Uguess, this->m_U, dU) && dU.norm() == 0)
+    {
+        this->m_Uguess.resize(0);
+        return;
+    }
+    Base::applyInitialGuess(Uguess, Lguess);
+    this->m_Uguess.resize(0);
+}
+
 } // namespace gismo
