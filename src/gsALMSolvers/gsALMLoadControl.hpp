@@ -45,7 +45,9 @@ void gsALMLoadControl<T>::applyInitialGuess(const gsVector<T> & /*Uguess*/, T Lg
 }
 
 // The controller adapts its length to the iterations of the step: the guess
-// step is therefore accounted to the length it replaced.
+// step is therefore accounted to the length it replaced. The guess serves one
+// step, whatever its status: after a failed guess step the length is the one
+// before it, without adaptation.
 template <class T>
 gsStatus gsALMLoadControl<T>::step()
 {
@@ -54,11 +56,9 @@ gsStatus gsALMLoadControl<T>::step()
     {
         m_guessStep = false;
         this->driver().controller() = m_savedController;
+        this->m_Uguess.resize(0);
         if (st == gsStatus::Success)
-        {
             this->driver().controller().accepted(this->m_numIterations);
-            this->m_Uguess.resize(0);
-        }
         this->m_arcLength      = this->driver().controller().length();
         this->m_arcLength_prev = this->driver().controller().previousLength();
     }

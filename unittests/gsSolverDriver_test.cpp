@@ -1510,6 +1510,8 @@ SUITE(gsSolverDriver_test)
     /// max |2 s_i - 1| = 1999 in this norm).
     TEST(TangentSolver_equilibrate_badly_scaled)
     {
+        // The scaling s_i = 10^(-3 + 6 i/7), i = 0..7, and the solution x0_i = 1/s_i from which
+        // the right-hand side is built below.
         const index_t n = 8;
         gsVector<real_t> s(n), x0(n);
         for (index_t i = 0; i != n; ++i)
@@ -1517,6 +1519,8 @@ SUITE(gsSolverDriver_test)
             s[i]  = math::pow(real_t(10), real_t(-3) + real_t(6) * real_t(i) / real_t(n - 1));
             x0[i] = real_t(1) / s[i];
         }
+        // A = S B S with S = diag(s) and B the SPD tridiagonal (-1, 4, -1) matrix, entry by
+        // entry: A_ii = 4 s_i^2 and A_{i,i+1} = A_{i+1,i} = -s_i s_{i+1}.
         gsSparseMatrix<real_t> A(n, n);
         for (index_t i = 0; i != n; ++i)
         {
@@ -1533,12 +1537,19 @@ SUITE(gsSolverDriver_test)
         // margin so that rounding of the powers of ten cannot flip the check.
         CHECK(A.diagonal().maxCoeff() / A.diagonal().minCoeff() >= real_t(1e11));
 
+        // The right-hand side b = A x0, the reference xRef (dense LDL^T solve of A), the
+        // normalisation of the S-weighted error ||S (x - xRef)||_inf / ||S xRef||_inf, and the
+        // tolerance: the error estimate of the doc comment, a few tens of epsilon, with three
+        // orders of margin.
         const gsVector<real_t> b = A * x0;
         const gsMatrix<real_t> Ad = A.toDense();
         const gsVector<real_t> xRef = Ad.ldlt().solve(b);
         const real_t refNorm = (s.asDiagonal() * xRef).cwiseAbs().maxCoeff();
         const real_t tol = real_t(1e5) * math::limits::epsilon();
 
+        // Solve once without (eq == 0) and once with (eq == 1) equilibration. Both runs must
+        // reach tol against the dense reference; the pivot spread of each run is kept for the
+        // comparison after the loop.
         real_t pivotSpread[2] = {0, 0};
         for (index_t eq = 0; eq != 2; ++eq)
         {
@@ -1556,7 +1567,10 @@ SUITE(gsSolverDriver_test)
             }
             else
                 CHECK_EQUAL(n, x.size());
-            pivotSpread[eq] = D.cwiseAbs().maxCoeff() / D.cwiseAbs().minCoeff();
+            if (D.size() == n)
+                pivotSpread[eq] = D.cwiseAbs().maxCoeff() / D.cwiseAbs().minCoeff();
+            else
+                CHECK_EQUAL(n, D.size());
         }
         // The switch took effect: the pivots of D K D have a spread of the order of
         // kappa(B), those of K itself follow the 1e12 spread of the diagonal

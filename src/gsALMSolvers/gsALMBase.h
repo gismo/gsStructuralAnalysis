@@ -170,7 +170,9 @@ public:
 
        If \a setInitialGuess was called with a guess that differs from the
        current point in \f$\lambda\f$ or in \f$U\f$, the guess is applied before the step by
-       \a applyInitialGuess.
+       \a applyInitialGuess. If that step does not return gsStatus::Success
+       (an exception included), the step history is the one from before the
+       guess was applied.
 
        If a callback was set with \a onStepAccepted, it is called after every
        accepted step, after the solution has been refreshed.
@@ -216,8 +218,10 @@ public:
     virtual index_t numIterations() const { return m_numIterations;}
 
     /// Returns the number of iterations of the last extended-system solve of
-    /// computeSingularPoint (0 before the first one)
-    virtual index_t numExtendedIterations() const { return m_numExtIterations;}
+    /// computeSingularPoint, converged or stopped, including one that a failure
+    /// interrupts. It is reset at the start of each solve; it is 0 before the
+    /// first solve and after a solve that failed before its first iteration.
+    virtual index_t numExtendedIterations() const { return m_numExtendedIterations;}
 
     /// Returns the tolerance value used
     virtual T tolerance() const {return m_tolerance;}
@@ -310,8 +314,10 @@ public:
     /// Tangent-size difference @a d of two solutions in the exported coordinates
     /// of solutionU(), with Ub (+) d = Ua (gsStateSpace::difference; Ua - Ub for a
     /// vector space). distance(d, La - Lb) is then the arc length between the two
-    /// points in the metric of the path constraint. False if the state space
-    /// refuses the vectors (e.g. a size mismatch).
+    /// points in the metric of the path constraint. \a d is exactly zero if the
+    /// two vectors are identical (no tolerance); the cost is O(n) on top of the
+    /// difference. False if the state space refuses the vectors (e.g. a size
+    /// mismatch), in which case \a d is unchanged.
     virtual bool solutionDifference(const gsVector<T> & Ua, const gsVector<T> & Ub, gsVector<T> & d) const;
 
     /// Frozen arc-length scaling \f$\varphi_0\f$ of the run, for methods that freeze one
@@ -693,12 +699,9 @@ protected:
     virtual gsVector<T> computeResidual(const gsVector<T> & U, const T & L);
     virtual void computeResidual();
 
-    /// Compute the residual error norms
-    virtual void computeResidualNorms();
-
     /// Compute the residual error norms; \a first selects whether the
     /// reference norms are defined (first iteration) or reused
-    void computeResidualNorms(bool first);
+    virtual void computeResidualNorms(bool first);
 
     /// Compute and factorize the jacobian matrix at the displacement \a U for
     /// the trial increment \a m_DeltaL, i.e. at the load factor \a m_L + \a m_DeltaL
@@ -776,6 +779,12 @@ protected:
        Subclasses refine it, e.g. load control uses the load difference as a
        one-off step.
 
+       If the step in which the guess was applied fails (an exception included,
+       also one thrown here), \a step restores the step history to the one from
+       before this call. An override that changes anything else (the
+       controller, the constraint) has to undo that itself after a failed step,
+       as gsALMLoadControl::step does.
+
        @param[in] Uguess guess of the solution
        @param[in] Lguess guess of the load factor
     */
@@ -834,8 +843,9 @@ public:
     /// Number of Arc Length iterations performed
     index_t m_numIterations;
 
-    /// Number of iterations of the last extended-system solve (computeSingularPoint)
-    index_t m_numExtIterations;
+    /// Number of iterations of the last extended-system solve (computeSingularPoint),
+    /// reset at the start of each solve
+    index_t m_numExtendedIterations;
 
     /// Maximum number of Arc Length iterations allowed
     index_t m_maxIterations;

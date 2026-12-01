@@ -34,6 +34,10 @@ namespace gismo
     cleared by the step that uses it. A guess that differs from the current
     point only in \f$\lambda\f$ is discarded (cleared, and the step is a regular
     step), because a secant predictor with \f$\Delta U=0\f$ does not converge.
+    A guess that differs only in \f$U\f$ is scaled to the step length; if that
+    increment is orthogonal to the load tangent \f$K^{-1}F\f$ at the predicted
+    point, the denominator of the corrector is zero and the step that uses the
+    guess fails; the step history is then the one from before the guess.
 
     \tparam T coefficient type
 

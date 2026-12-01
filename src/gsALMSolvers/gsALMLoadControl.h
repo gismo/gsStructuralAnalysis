@@ -31,9 +31,10 @@ namespace gismo
 
     An initial guess (see setInitialGuess) is used for one load step to
     \a Lguess: the step is made with \f$\Delta\lambda=\lambda_{guess}-\lambda\f$
-    and the guess is cleared once that step succeeds. The step length is that of
-    the controller before the guess step and adapts to the iterations of the
-    guess step as to those of a regular step. A guess whose load equals the
+    and the guess is cleared after that step, also if it fails. The step length
+    is that of the controller before the guess step and adapts to the iterations
+    of the guess step as to those of a regular step if it succeeds; after a
+    failed guess step it is the length before it, without adaptation. A guess whose load equals the
     current load (it differs only in \f$U\f$) is discarded: it is cleared and
     the step is a regular step.
 
@@ -99,7 +100,7 @@ public:
         this->_install();
     }
 
-    /// See gsALMBase. An initial guess makes one load step to \a Lguess; it is cleared once that step succeeds.
+    /// See gsALMBase. An initial guess makes one load step to \a Lguess; it is cleared after that step, also if it fails.
     virtual gsStatus step();
 
 protected:

@@ -256,12 +256,6 @@ void gsALMBase<T>::computeResidual()
 }
 
 template <class T>
-void gsALMBase<T>::computeResidualNorms()
-{
-  computeResidualNorms(m_numIterations == 0);
-}
-
-template <class T>
 void gsALMBase<T>::computeResidualNorms(bool first)
 {
   if (first) // then define the residual
@@ -457,7 +451,7 @@ void gsALMBase<T>::_initMembers(bool readOptions)
 
   // initialize variables
   m_numIterations = 0;
-  m_numExtIterations = 0;
+  m_numExtendedIterations = 0;
   this->defaultOptions();
   if (readOptions)
     gsALMBase<T>::getOptions();
@@ -745,7 +739,16 @@ T gsALMBase<T>::distance(const gsVector<T> & DeltaU, const T DeltaL) const
 template <class T>
 bool gsALMBase<T>::solutionDifference(const gsVector<T> & Ua, const gsVector<T> & Ub, gsVector<T> & d) const
 {
-  return m_space->difference(Ua, Ub, d);
+  // The manifold difference of a state with itself is round-off, not zero, for
+  // general rotations (e.g. log(q conj(q)) of a rod), so identical vectors are
+  // detected by an exact coefficient comparison before the difference is taken.
+  // Non-finite vectors are never treated as identical (Inf == Inf holds).
+  const bool identical = Ua.size() == Ub.size() && Ua == Ub && Ua.allFinite();
+  if (!m_space->difference(Ua, Ub, d))
+    return false;
+  if (identical)
+    d.setZero();
+  return true;
 }
 
 /*
@@ -848,6 +851,8 @@ gsStatus gsALMBase<T>::_stepDriver()
 
   gsStatus st = gsStatus::OtherError;
   bool failedByException = false;
+  gsStepHistory<T> historyBeforeGuess;
+  bool guessApplied = false;
   try
   {
     if (m_driverDirty)
@@ -863,7 +868,11 @@ gsStatus gsALMBase<T>::_stepDriver()
     if (m_Uguess.rows()!=0 && m_Uguess.cols()!=0 && m_Uguess.size()==m_U.size()
         && this->solutionDifference(m_Uguess, m_U, dU)
         && ((m_Lguess-m_L)!=0 || dU.norm()!=0))
+    {
+      historyBeforeGuess = m_driver->history();
+      guessApplied = true;
       this->applyInitialGuess(m_Uguess, m_Lguess);
+    }
 
     st = m_driver->step();
   }
@@ -873,6 +882,12 @@ gsStatus gsALMBase<T>::_stepDriver()
     failedByException = true;
     m_note = "exception in the problem operators or in the driver setup";
   }
+
+  // A failed step does not write the step history. A history made from the
+  // guess would stay and be replayed by every later step, so the history from
+  // before the guess is put back, also after an exception.
+  if (guessApplied && st != gsStatus::Success)
+    m_driver->setHistory(historyBeforeGuess);
 
   const gsStepContext<T> & ctx = m_driver->context();
   m_numIterations = m_driver->numIterations();
@@ -1317,6 +1332,7 @@ bool gsALMBase<T>::stabilityChange() const
 template <class T>
 bool gsALMBase<T>::_extendedSystemSolve(const gsVector<T> & U, const T L, const T tol)
 {
+  m_numExtendedIterations = 0;
   m_U = U;
   m_L = L;
   m_SPDiverged = false;
@@ -1365,13 +1381,14 @@ bool gsALMBase<T>::_extendedSystemSolve(const gsVector<T> & U, const T L, const 
   };
   T guardStart = 0;
   T guardLast  = 0;
-  for (m_numExtIterations = 0; m_numExtIterations < m_maxIterations; ++m_numExtIterations)
+  for (index_t k = 0; k < m_maxIterations; ++k)
   {
+    m_numExtendedIterations = k + 1;
     _extendedSystemIteration();
     if (m_SPGuard)
     {
       // m_resVec is still the residual at the start point in the first iteration
-      if (m_numExtIterations == 0)
+      if (k == 0)
         guardStart = extendedResidual(m_basisResidualKTPhi, m_V);
       if (!std::isfinite(m_deltaL) || !std::isfinite(m_deltaU.norm()) || !std::isfinite(m_deltaV.norm()))
         return stopDiverged();
@@ -1390,7 +1407,7 @@ bool gsALMBase<T>::_extendedSystemSolve(const gsVector<T> & U, const T L, const 
     this->factorizeMatrix(m_jacMat);
     m_residueKTPhi = (m_jacMat*(m_V+m_DeltaV)).norm(); // /m_basisResidualKTPhi;
     m_resVec = this->computeResidual(W,m_L+m_DeltaL);
-    computeResidualNorms(m_numExtIterations == 0);
+    computeResidualNorms(k == 0);
     if (m_verbose)
       _stepOutputExtended();
 
@@ -1411,7 +1428,7 @@ bool gsALMBase<T>::_extendedSystemSolve(const gsVector<T> & U, const T L, const 
       gsInfo<<"Iterations finished. U.norm() = "<<m_U.norm()<<"\t L = "<<m_L<<"\n";
       break;
     }
-    if (m_numExtIterations == m_maxIterations-1)
+    if (k == m_maxIterations-1)
     {
       gsInfo<<"Warning: Extended iterations did not converge! \n";
       if (m_SPGuard && guardLast > guardStart)
@@ -2359,7 +2376,7 @@ template <class T>
 void gsALMBase<T>::_stepOutputExtended()
 {
   gsInfo<<"\t";
-  gsInfo<<std::setw(4)<<std::left<<m_numExtIterations;
+  gsInfo<<std::setw(4)<<std::left<<m_numExtendedIterations - 1;
   gsInfo<<std::setw(17)<<std::left<<m_residueF;
   gsInfo<<std::setw(17)<<std::left<<m_residueU;
   gsInfo<<std::setw(17)<<std::left<<m_residueL;

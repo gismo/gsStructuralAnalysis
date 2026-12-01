@@ -28,8 +28,6 @@ void gsALMRiks<T>::_install()
 template <class T>
 void gsALMRiks<T>::applyInitialGuess(const gsVector<T> & Uguess, T Lguess)
 {
-    // A guess with dU = 0 gives the secant predictor a zero displacement increment,
-    // against which the relative-update convergence test cannot converge.
     gsVector<T> dU;
     if (this->solutionDifference(Uguess, this->m_U, dU) && dU.norm() == 0)
     {
