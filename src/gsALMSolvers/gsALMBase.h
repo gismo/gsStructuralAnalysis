@@ -172,7 +172,10 @@ public:
        current point in \f$\lambda\f$ or in \f$U\f$, the guess is applied before the step by
        \a applyInitialGuess. If that step does not return gsStatus::Success
        (an exception included), the step history is the one from before the
-       guess was applied.
+       guess was applied. A history that the guess changed is put back through
+       gsContinuationDriver::setHistory, which re-arms the load secant
+       predictor (gsContinuationDriver::setSecantPredictor) if the history is
+       usable; only a guess that left the history alone has no such side effect.
 
        If a callback was set with \a onStepAccepted, it is called after every
        accepted step, after the solution has been refreshed.
@@ -315,7 +318,7 @@ public:
     /// of solutionU(), with Ub (+) d = Ua (gsStateSpace::difference; Ua - Ub for a
     /// vector space). distance(d, La - Lb) is then the arc length between the two
     /// points in the metric of the path constraint. \a d is exactly zero if the
-    /// two vectors are identical (no tolerance); the cost is O(n) on top of the
+    /// two vectors are identical and finite (no tolerance); the cost is O(n) on top of the
     /// difference. False if the state space refuses the vectors (e.g. a size
     /// mismatch), in which case \a d is unchanged.
     virtual bool solutionDifference(const gsVector<T> & Ua, const gsVector<T> & Ub, gsVector<T> & d) const;
@@ -781,9 +784,11 @@ protected:
 
        If the step in which the guess was applied fails (an exception included,
        also one thrown here), \a step restores the step history to the one from
-       before this call. An override that changes anything else (the
-       controller, the constraint) has to undo that itself after a failed step,
-       as gsALMLoadControl::step does.
+       before this call, but only if it was changed, and through
+       gsContinuationDriver::setHistory, which re-arms the load secant
+       predictor. An override that changes anything else (the controller, the
+       constraint) has to undo that itself after a failed step, as
+       gsALMLoadControl::step and gsALMCrisfield::step do.
 
        @param[in] Uguess guess of the solution
        @param[in] Lguess guess of the load factor

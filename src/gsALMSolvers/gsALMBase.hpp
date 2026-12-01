@@ -581,7 +581,7 @@ void gsALMBase<T>::_setHistoryFromMirror()
     return;
   }
   gsVector<T> DU;
-  if (m_prevKnown && m_U.size() != 0 && m_space->difference(m_U, m_Uprev, DU))
+  if (m_prevKnown && m_U.size() != 0 && this->solutionDifference(m_U, m_Uprev, DU))
     this->_setHistory(DU, m_L - m_Lprev);
   else
     m_driver->resetHistory();
@@ -684,7 +684,7 @@ void gsALMBase<T>::setPrevious(const gsVector<T> & Uprev, const T & Lprev)
   else
   {
     gsVector<T> DU;
-    if (m_space->difference(m_U, m_Uprev, DU))
+    if (this->solutionDifference(m_U, m_Uprev, DU))
     {
       m_DeltaUold = DU;
       m_DeltaLold = m_L - m_Lprev;
@@ -883,11 +883,27 @@ gsStatus gsALMBase<T>::_stepDriver()
     m_note = "exception in the problem operators or in the driver setup";
   }
 
-  // A failed step does not write the step history. A history made from the
-  // guess would stay and be replayed by every later step, so the history from
-  // before the guess is put back, also after an exception.
+  // A failed step does not write the step history, except if an observer
+  // throws on StepAccepted, i.e. after the commit, which is outside the
+  // observer contract (an observer cannot fail a step). A history made from
+  // the guess would be replayed by every later step, so the one from before the
+  // guess is put back, also after an exception. It is put back only if it
+  // changed, because setHistory() also re-arms the load secant predictor,
+  // which a failed step disarms.
+  // Exact comparison of the five members of gsStepHistory; the size of DeltaU
+  // is compared before its coefficients. O(n), failed guided steps only.
   if (guessApplied && st != gsStatus::Success)
-    m_driver->setHistory(historyBeforeGuess);
+  {
+    const gsStepHistory<T> & cur = m_driver->history();
+    const bool unchanged = cur.valid == historyBeforeGuess.valid
+        && cur.iterations == historyBeforeGuess.iterations
+        && cur.length == historyBeforeGuess.length
+        && cur.DeltaL == historyBeforeGuess.DeltaL
+        && cur.DeltaU.size() == historyBeforeGuess.DeltaU.size()
+        && cur.DeltaU == historyBeforeGuess.DeltaU;
+    if (!unchanged)
+      m_driver->setHistory(historyBeforeGuess);
+  }
 
   const gsStepContext<T> & ctx = m_driver->context();
   m_numIterations = m_driver->numIterations();

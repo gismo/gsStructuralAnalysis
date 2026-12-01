@@ -3168,17 +3168,22 @@ SUITE(gsALMSolver_test)
     {
     /// The preset S, counting the rows of the extended system that are executed.
     /// The count is made by an override of the row itself, so it is independent
-    /// of the counter of the solver that the tests compare it with.
+    /// of the counter of the solver that the tests compare it with. When \a throwAtRow is the
+    /// number of the row being entered (counted from 1; 0 never matches), the row throws before
+    /// it does any work.
     template<class S>
     class ExtendedRowProbe : public S
     {
     public:
         using S::S;
         index_t rows = 0;
+        index_t throwAtRow = 0;
     protected:
         void _extendedSystemIteration() override
         {
             ++rows;
+            if (rows == throwAtRow)
+                throw 3;
             S::_extendedSystemIteration();
         }
     };
@@ -3310,6 +3315,30 @@ SUITE(gsALMSolver_test)
             CHECK_EQUAL(rowsFirst, s.solver.rows);
             CHECK_EQUAL(0, s.solver.numExtendedIterations());
         }
+    }
+
+    /// A row of the extended system that is entered and then throws is counted:
+    /// numExtendedIterations() is the number of rows entered, not the number completed. The probe
+    /// throws on entering its second row; the truss limit point needs at least two rows at the
+    /// defaults (block (2) of Facade_extended_iteration_count_is_rows_executed), so the second
+    /// row exists, and the exception ends the solve with status SolverError (the code 3 thrown
+    /// is caught by computeSingularPoint). The probe's own count of rows entered is the
+    /// reference; both are integers, compared exactly.
+    TEST(Facade_extended_iteration_count_counts_interrupted_row)
+    {
+        typedef ExtendedRowProbe<gsALMRiks<real_t> > Probe;
+        FacadeSetup<Probe> s(0.05, false, 1);
+        gsVector<real_t> Uold;
+        real_t Lold = 0;
+        CHECK(singularMarch(s.solver, Uold, Lold));
+        s.solver.isBifurcation(true);
+        s.solver.throwAtRow = 2;
+        const gsStatus st = s.solver.computeSingularPoint(Uold, Lold, false, false, false);
+        CHECK(st == gsStatus::SolverError);
+        CHECK_EQUAL(2, s.solver.rows);
+        CHECK_EQUAL(2, s.solver.numExtendedIterations());
+        gsInfo << "Facade extended count, interrupted row: rows entered " << s.solver.rows << ", count "
+               << s.solver.numExtendedIterations() << ", status " << t1StatusName(st) << "\n";
     }
 
     namespace
@@ -3858,6 +3887,8 @@ SUITE(gsALMSolver_test)
         // the failed step is rolled back, so the committed point is the stored copy
         CHECK(G.solver.solutionL() == L);
         CHECK(singularBitEqual(G.solver.solutionU(), U));
+        // the length is the value of the option, which accepted steps leave alone (no adaptivity), and
+        // the guided step puts back the copy of the controller made before the guess
         CHECK(G.solver.getLength() == real_t(0.05));
 
         G.solver.reduceLength();
@@ -3882,24 +3913,34 @@ SUITE(gsALMSolver_test)
     /// Two decoupled cubic springs, unknowns (u, v), F = (1, 0), residual F_int - lambda F with
     /// F_int = (u + u^3, v + v^3) and tangent diag(1 + 3u^2, 1 + 3v^2); the path through the origin
     /// is v = 0, lambda = u + u^3. A solver of type S on it with arc length 0.1, no adaptivity,
-    /// full Newton (the default), TolF = TolU = T1_tol and at most 30 iterations. While
-    /// \a throwing is set, the residual throws.
+    /// full Newton (the default), TolF = TolU = T1_tol and at most 30 iterations, and the
+    /// BifurcationMethod \a bifMethod (1, the library default, keeps the committed tangent
+    /// factorization after a step; -1 keeps none, so that the next predictor assembles its own).
+    /// While \a throwing is set, the residual throws; while \a refusing is set, it returns false;
+    /// while \a failJacobian is set, the tangent assembly returns false. \a jacPoints holds the
+    /// points at which the tangent was evaluated, in call order.
     template<class S>
     struct CubicSpringRig
     {
         typedef typename gsStructuralAnalysisOps<real_t>::Jacobian_t   Jacobian_t;
         typedef typename gsStructuralAnalysisOps<real_t>::ALResidual_t ALResidual_t;
 
-        bool             throwing;
-        Jacobian_t       J;
-        ALResidual_t     R;
-        gsVector<real_t> F;
-        S                solver;
+        bool                            throwing;
+        bool                            refusing;
+        bool                            failJacobian;
+        std::vector<gsVector<real_t> >  jacPoints;
+        Jacobian_t                      J;
+        ALResidual_t                    R;
+        gsVector<real_t>                F;
+        S                               solver;
 
-        CubicSpringRig()
-        : throwing(false),
-          J([](gsVector<real_t> const & x, gsSparseMatrix<real_t> & K) -> bool
+        explicit CubicSpringRig(const index_t bifMethod = 1)
+        : throwing(false), refusing(false), failJacobian(false),
+          J([this](gsVector<real_t> const & x, gsSparseMatrix<real_t> & K) -> bool
             {
+                jacPoints.push_back(x);
+                if (failJacobian)
+                    return false;
                 K.resize(2, 2);
                 K.setZero();
                 K.insert(0, 0) = 1 + 3 * x(0) * x(0);
@@ -3910,6 +3951,8 @@ SUITE(gsALMSolver_test)
             {
                 if (throwing)
                     throw 7;
+                if (refusing)
+                    return false;
                 r.resize(2);
                 r(0) = x(0) + x(0) * x(0) * x(0) - L;
                 r(1) = x(1) + x(1) * x(1) * x(1);
@@ -3924,6 +3967,7 @@ SUITE(gsALMSolver_test)
             opts.setReal("TolF", T1_tol);
             opts.setReal("TolU", T1_tol);
             opts.setInt("MaxIter", 30);
+            opts.setInt("BifurcationMethod", bifMethod);
             solver.setOptions(opts);
             solver.initialize();
         }
@@ -3959,12 +4003,22 @@ SUITE(gsALMSolver_test)
         return sg;
     }
 
+    /// How the guided step of G is made to fail, besides what the guess itself does
+    enum class SpringFailure
+    {
+        None,             ///< the operators are left alone
+        ResidualThrows,   ///< the residual throws during the guided step
+        ResidualRefused,  ///< the residual returns false during the guided step
+        JacobianFails     ///< the tangent assembly returns false during the guided step
+    };
+
     /// Three plain steps on both twins (all Success, twins bitwise equal), the guess
-    /// (U + (du, dv), L + dL) on G, and the guided step of G, which must fail and leave the
-    /// committed point as it was. Returns the load before the guided step.
+    /// (U + (du, dv), L + dL) on G, and the guided step of G, which must fail, in the way \a how
+    /// where that is not None, and leave the committed point as it was. Returns the load before
+    /// the guided step.
     template<class Rig>
     real_t guidedStepOnCubicSprings(Rig & G, Rig & N, const real_t du, const real_t dv,
-                                    const real_t dL, const bool throwInGuided, const char * name)
+                                    const real_t dL, const SpringFailure how, const char * name)
     {
         for (index_t k = 0; k < 3; ++k)
         {
@@ -3976,6 +4030,7 @@ SUITE(gsALMSolver_test)
         // premises: the twins agree and sit on the path v = 0, lambda = u + u^3
         CHECK(L == N.solver.solutionL());
         CHECK(singularBitEqual(U, N.solver.solutionU()));
+        // v starts at 0 and its residual, hence its update, is exactly 0 at every iterate
         CHECK(U(1) == 0);
         CHECK(math::abs(L - (U(0) + U(0) * U(0) * U(0))) <= 1e-8);
 
@@ -3983,9 +4038,13 @@ SUITE(gsALMSolver_test)
         Ug(0) += du;
         Ug(1) += dv;
         G.solver.setInitialGuess(Ug, L + dL);
-        G.throwing = throwInGuided;
+        G.throwing     = (how == SpringFailure::ResidualThrows);
+        G.refusing     = (how == SpringFailure::ResidualRefused);
+        G.failJacobian = (how == SpringFailure::JacobianFails);
         const gsStatus sg = G.solver.step();
-        G.throwing = false;
+        G.throwing     = false;
+        G.refusing     = false;
+        G.failJacobian = false;
         // the guess is applied once; the failed step leaves the committed point and the load
         CHECK(sg != gsStatus::Success);
         CHECK_EQUAL(1, G.solver.applied);
@@ -4003,7 +4062,7 @@ SUITE(gsALMSolver_test)
     void orthogonalGuessOnCubicSprings(const char * name)
     {
         CubicSpringRig<GuessCountProbe<S> > G, N;
-        const real_t L = guidedStepOnCubicSprings(G, N, 0, real_t(0.05), 0, false, name);
+        const real_t L = guidedStepOnCubicSprings(G, N, 0, real_t(0.05), 0, SpringFailure::None, name);
         // After the failed step the committed state (rolled back to the stored copy), lambda, the
         // step history (the copy taken before the guess was applied is put back), the controller
         // and the frozen scaling are those of the twin. With a valid history neither predictor
@@ -4116,11 +4175,129 @@ SUITE(gsALMSolver_test)
     {
         UNITTEST_TIME_CONSTRAINT(1000);
         CubicSpringRig<GuessCountProbe<gsALMRiks<real_t> > > G, N;
-        const real_t L = guidedStepOnCubicSprings(G, N, real_t(-0.02), 0, real_t(-0.03), true,
-                                                  "Throwing Riks");
+        const real_t L = guidedStepOnCubicSprings(G, N, real_t(-0.02), 0, real_t(-0.03),
+                                                  SpringFailure::ResidualThrows, "Throwing Riks");
         recoveredStepEqualsTwin(G, N, L, "Throwing Riks next step");
         // the next step goes forwards along the path
         CHECK(G.solver.solutionL() > L);
+    }
+
+    /// The same for plain Crisfield, whose guess history is stored negated (-(Uguess - U,
+    /// Lguess - L)), so the guess lies ahead of the path, (U + (0.02, 0), L + 0.03): a guess history
+    /// left in place would point backwards and turn the next step around, whereas the history of
+    /// before the guess, which is the twin's, goes forwards. A guess behind the path would leave a
+    /// forward history and the test could not fail. The residual throws in the guided step; after
+    /// it the next step equals the twin's. Equality is bitwise, for a reason other than in
+    /// orthogonalGuessOnCubicSprings (there neither predictor needs a tangent), which does not
+    /// apply to Crisfield: the exception leaves the residual of the predictor point, after
+    /// predict() consumed the scaling request, and the committed tangent, if one is held, is that
+    /// of the twin, so the twin's operations run on the twin's data.
+    TEST(ALMGuess_Crisfield_throwing_guided_step_keeps_history)
+    {
+        UNITTEST_TIME_CONSTRAINT(1000);
+        CubicSpringRig<GuessCountProbe<gsALMCrisfield<real_t> > > G, N;
+        const real_t L = guidedStepOnCubicSprings(G, N, real_t(0.02), 0, real_t(0.03),
+                                                  SpringFailure::ResidualThrows, "Throwing Crisfield");
+        recoveredStepEqualsTwin(G, N, L, "Throwing Crisfield next step");
+        // the next step goes forwards along the path
+        CHECK(G.solver.solutionL() > L);
+    }
+
+    /// A guided Crisfield step whose tangent assembly fails before the predictor is formed
+    /// leaves the choice of the scaling as it was before the guess. The guess requests the tangent
+    /// ratio |u_t|/|F| = 1/(1 + 3u^2) for the first step it is used in, in place of the secant
+    /// ratio |U|/(|lambda||F|) = 1/(1 + u^2) of the automatic scaling; the request is consumed
+    /// by predict(), which the failed attempt never reaches (BifurcationMethod -1 holds no
+    /// committed tangent, so predict() waits for the tangent that fails). A request that stayed
+    /// would give the next, unguided step the tangent ratio, and the step would differ from the
+    /// twin's. The two ratios differ by about 0.07 at the point of the test (premise), so the
+    /// choice is observable. The state, lambda, length and history after the failure are the twin's
+    /// and predict() recomputes the automatic scaling from the secant ratio at every step, so
+    /// the next steps equal the twin's bit for bit.
+    TEST(ALMGuess_Crisfield_failed_tangent_drops_tangent_scaling)
+    {
+        UNITTEST_TIME_CONSTRAINT(1000);
+        CubicSpringRig<GuessCountProbe<gsALMCrisfield<real_t> > > G(-1), N(-1);
+        const real_t L = guidedStepOnCubicSprings(G, N, real_t(0.02), 0, real_t(0.03),
+                                                  SpringFailure::JacobianFails, "Failed tangent Crisfield");
+        // premises: the attempt ended on the failed tangent assembly, before the predictor was
+        // formed (the increments are zeroed at the start of an attempt, so DeltaL is exactly 0
+        // and no iteration ran) ...
+        CHECK(G.solver.status() == gsStatus::AssemblyError);
+        CHECK_EQUAL(0, G.solver.numIterations());
+        CHECK(G.solver.solutionDL() == 0);
+        // ... and the two scaling ratios differ at the committed point
+        const real_t u = G.solver.solutionU()(0);
+        CHECK(math::abs(1 / (1 + u * u) - 1 / (1 + 3 * u * u)) > real_t(0.05));
+        gsInfo << "Failed tangent Crisfield: u " << u << ", ratio difference "
+               << math::abs(1 / (1 + u * u) - 1 / (1 + 3 * u * u)) << "\n";
+        recoveredStepEqualsTwin(G, N, L, "Failed tangent Crisfield next step");
+        const real_t L2 = G.solver.solutionL();
+        recoveredStepEqualsTwin(G, N, L2, "Failed tangent Crisfield second step");
+    }
+
+    /// A failed load-control step leaves the load secant predictor disarmed, as an unguided
+    /// failed step does, so the step after it starts with the tangent predictor. The secant
+    /// predictor is switched on (setSecantPredictor); in the step guided by the guess
+    /// (lambda + 0.03) the residual returns false (AssemblyError), the secant attempt is repeated
+    /// with the tangent predictor and fails again, and the failure clears the secant flag. The
+    /// twin fails the same way with no guess. The observable is where the first tangent is
+    /// evaluated in the next step: the committed point for the tangent predictor, the
+    /// predicted point (elsewhere) for a secant attempt. With BifurcationMethod -1 no committed
+    /// factorization is held, so the first tangent evaluation belongs to the predictor. After a
+    /// successful step the secant predictor is armed again, and the first evaluation of the
+    /// following step moves away from the committed point (premise that the observable
+    /// discriminates). The guided solver restores the history of before the guess only if
+    /// it changed, because restoring re-arms the secant predictor.
+    TEST(ALMGuess_LoadControl_failed_step_keeps_secant_disarmed)
+    {
+        UNITTEST_TIME_CONSTRAINT(1000);
+        typedef GuessCountProbe<FacadeProbe<gsALMLoadControl<real_t> > > S;
+        CubicSpringRig<S> G(-1), N(-1);
+        // setSecantPredictor invalidates the driver set-up; applyOptions marks it dirty so that
+        // the next step sets it up again
+        G.solver.driver().setSecantPredictor(true);
+        G.solver.applyOptions();
+        N.solver.driver().setSecantPredictor(true);
+        N.solver.applyOptions();
+
+        const real_t L = guidedStepOnCubicSprings(G, N, 0, 0, real_t(0.03), SpringFailure::ResidualRefused,
+                                                  "Refused load control");
+        CHECK(G.solver.status() == gsStatus::AssemblyError);
+        // the twin fails the same way, with no guess
+        N.refusing = true;
+        CHECK(N.solver.step() == gsStatus::AssemblyError);
+        N.refusing = false;
+
+        // the committed point; the first tangent evaluation of the next step is at it if the
+        // predictor is the tangent one
+        const gsVector<real_t> U = G.solver.solutionU();
+        G.jacPoints.clear();
+        N.jacPoints.clear();
+        recoveredStepEqualsTwin(G, N, L, "Refused load control next step");
+        CHECK(!G.jacPoints.empty());
+        CHECK(!N.jacPoints.empty());
+        if (!G.jacPoints.empty() && !N.jacPoints.empty())
+        {
+            // the committed state is a stored copy of the point, so the comparison is exact
+            CHECK(singularBitEqual(G.jacPoints.front(), U));
+            CHECK(singularBitEqual(N.jacPoints.front(), U));
+        }
+        CHECK_EQUAL(N.jacPoints.size(), G.jacPoints.size());
+
+        // the successful step has armed the secant predictor: the first evaluation of the next
+        // step is not at the committed point
+        const gsVector<real_t> U2 = G.solver.solutionU();
+        G.jacPoints.clear();
+        N.jacPoints.clear();
+        recoveredStepEqualsTwin(G, N, G.solver.solutionL(), "Refused load control second step");
+        CHECK(!G.jacPoints.empty());
+        CHECK(!N.jacPoints.empty());
+        if (!G.jacPoints.empty() && !N.jacPoints.empty())
+        {
+            CHECK(!singularBitEqual(G.jacPoints.front(), U2));
+            CHECK(!singularBitEqual(N.jacPoints.front(), U2));
+        }
     }
 
     namespace

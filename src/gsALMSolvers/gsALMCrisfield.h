@@ -47,7 +47,11 @@ namespace gismo
     An initial guess (see setInitialGuess) makes the previous increment of the
     predictor \f$-(U_{guess}-U,\ \lambda_{guess}-\lambda)\f$, with the tangent
     ratio \f$\|u_t\|/\|F\|\f$ as the automatic scaling of that step; it is
-    cleared by the step that uses it.
+    cleared by the step that uses it. If that step fails, the step history and
+    the choice of the scaling are those from before the guess. A failed attempt
+    that reached predict() has overwritten the last computed scaling (scaling(),
+    distance()) and, with \c AngleMethod 2, the stored predictor, as any failed
+    step does.
 
     \tparam T coefficient type
 
@@ -108,6 +112,9 @@ public:
     {
         this->_install();
     }
+
+    /// See gsALMBase; withdraws the tangent scaling of an initial guess after a failed step
+    virtual gsStatus step();
 
 protected:
 

@@ -71,4 +71,17 @@ void gsALMCrisfield<T>::applyInitialGuess(const gsVector<T> & Uguess, T Lguess)
     this->m_Uguess.resize(0);
 }
 
+// predict() is the only place that consumes the tangent-scaling request, and an
+// attempt can fail before it (assembly, factorization or solve of the predictor
+// tangent). A request that stayed would change the scaling of the next, unguided
+// step.
+template <class T>
+gsStatus gsALMCrisfield<T>::step()
+{
+    const gsStatus st = Base::step();
+    if (st != gsStatus::Success)
+        m_cris->cancelTangentScaling();
+    return st;
+}
+
 } // namespace gismo

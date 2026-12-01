@@ -136,8 +136,12 @@ public:
 
     /// The next predict() with automatic scaling takes
     /// \f$\varphi=\|u_t\|/\|F\|\f$ instead of the secant ratio (an initial
-    /// guess); consumed by that predict(). O(1).
+    /// guess); consumed by that predict() or withdrawn by cancelTangentScaling(). O(1).
     void requestTangentScaling() { m_tangentScalingNext = true; }
+
+    /// Withdraws a tangent-scaling request that no predict() has consumed;
+    /// no effect if there is none. O(1).
+    void cancelTangentScaling() { m_tangentScalingNext = false; }
 
     /// 0 = Step, 1 = Iteration, 2 = Predictor (GISMO_ENSURE on any other value). O(1).
     void setAngleMethod(index_t m);
