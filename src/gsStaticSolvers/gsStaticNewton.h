@@ -43,9 +43,9 @@ namespace gismo
 
     Cost of test(): O(n).
 
-    \tparam T coefficient type
+    @tparam T coefficient type
 
-    \ingroup gsStructuralAnalysis
+    @ingroup gsStructuralAnalysis
 */
 template <class T>
 class gsStaticResidualTest : public gsConvergenceTest<T>
@@ -106,9 +106,9 @@ private:
 
     Cost of test(): O(n).
 
-    \tparam T coefficient type
+    @tparam T coefficient type
 
-    \ingroup gsStructuralAnalysis
+    @ingroup gsStructuralAnalysis
 */
 template <class T>
 class gsStaticUpdateTest : public gsConvergenceTest<T>
@@ -136,9 +136,9 @@ private:
     @brief Fixed-load constraint whose predictor is a given increment
     \f$\Delta U\f$ instead of zero (the headstart of a static solve).
 
-    \tparam T coefficient type
+    @tparam T coefficient type
 
-    \ingroup gsStructuralAnalysis
+    @ingroup gsStructuralAnalysis
 */
 template <class T>
 class gsStaticHeadstartConstraint : public gsFixedConstraint<T>
@@ -291,7 +291,7 @@ public:
 public:
 
     /**
-        @brief Solves the linear or the nonlinear problem, see \ref gsStaticBase.
+        @brief Solves the linear or the nonlinear problem, see @ref gsStaticBase.
 
         The nonlinear solve is a Newton iteration at the fixed load
         \f$\lambda\f$ = the load set by setLoad(), run by a

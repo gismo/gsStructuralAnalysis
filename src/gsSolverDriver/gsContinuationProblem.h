@@ -42,7 +42,7 @@ namespace gismo
 
    @tparam T coefficient type
 
-   \ingroup gsStructuralAnalysis
+   @ingroup gsStructuralAnalysis
 */
 template<class T>
 struct gsContinuationProblem
@@ -93,7 +93,7 @@ struct gsContinuationProblem
 
    @tparam T coefficient type
 
-   \ingroup gsStructuralAnalysis
+   @ingroup gsStructuralAnalysis
 */
 template<class T>
 struct gsDynamicProblem : public gsContinuationProblem<T>

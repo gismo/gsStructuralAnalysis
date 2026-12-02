@@ -3327,14 +3327,17 @@ SUITE(gsALMSolver_test)
     TEST(Facade_extended_iteration_count_counts_interrupted_row)
     {
         typedef ExtendedRowProbe<gsALMRiks<real_t> > Probe;
+        // march to the limit point: Uold, Lold are the state before the step that finds it
         FacadeSetup<Probe> s(0.05, false, 1);
         gsVector<real_t> Uold;
         real_t Lold = 0;
         CHECK(singularMarch(s.solver, Uold, Lold));
+        // the probe throws on entering its second row; the solve ends with SolverError
         s.solver.isBifurcation(true);
         s.solver.throwAtRow = 2;
         const gsStatus st = s.solver.computeSingularPoint(Uold, Lold, false, false, false);
         CHECK(st == gsStatus::SolverError);
+        // the row that threw is counted, by the probe and by the solver alike
         CHECK_EQUAL(2, s.solver.rows);
         CHECK_EQUAL(2, s.solver.numExtendedIterations());
         gsInfo << "Facade extended count, interrupted row: rows entered " << s.solver.rows << ", count "
@@ -4196,8 +4199,11 @@ SUITE(gsALMSolver_test)
     {
         UNITTEST_TIME_CONSTRAINT(1000);
         CubicSpringRig<GuessCountProbe<gsALMCrisfield<real_t> > > G, N;
+        // three plain steps on both, then the guess ahead of the path: the guided step of G
+        // throws in the residual and leaves the committed point and the load as they were
         const real_t L = guidedStepOnCubicSprings(G, N, real_t(0.02), 0, real_t(0.03),
                                                   SpringFailure::ResidualThrows, "Throwing Crisfield");
+        // the next step, with no guess pending, equals the twin's bit for bit
         recoveredStepEqualsTwin(G, N, L, "Throwing Crisfield next step");
         // the next step goes forwards along the path
         CHECK(G.solver.solutionL() > L);

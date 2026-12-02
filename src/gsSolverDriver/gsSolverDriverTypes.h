@@ -137,7 +137,7 @@ struct gsPathPoint
 
    @tparam T coefficient type
 
-   \ingroup gsStructuralAnalysis
+   @ingroup gsStructuralAnalysis
 */
 template<class T>
 struct gsStepContext
@@ -182,7 +182,7 @@ struct gsStepContext
    through the const surface of gsStateSpace (exportWorking, magnitude, sizes).
    The event holds references and is only valid during the observer call.
 
-   \ingroup gsStructuralAnalysis
+   @ingroup gsStructuralAnalysis
 */
 template<class T>
 struct gsStepEvent

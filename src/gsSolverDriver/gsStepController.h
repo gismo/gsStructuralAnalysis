@@ -63,9 +63,9 @@ namespace gismo
    The controller assembles, solves and tests nothing. Every operation is
    O(1).
 
-   \tparam T coefficient type
+   @tparam T coefficient type
 
-   \ingroup gsStructuralAnalysis
+   @ingroup gsStructuralAnalysis
 */
 template<class T>
 class gsStepController

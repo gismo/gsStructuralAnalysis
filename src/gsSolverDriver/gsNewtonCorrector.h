@@ -30,7 +30,7 @@ namespace gismo
    \f$k = \f$ ctx.iteration + 1, with the residual
    \f$R = \lambda F - F_{int}\f$ and \f$K = \partial F_{int}/\partial U\f$:
 
-   \code
+   @code
    if corrector.refactorize(ctx):  problem.jacobian(lambda+DeltaL, ctx.K); ++ctx.Kversion; tangent solver factorizes ctx.K
    dUbar = K^{-1} R          // K delta = R, not -R
    dUt   = K^{-1} dRdl       // re-solved every update: one back-substitution, bitwise equal to a cached value
@@ -38,7 +38,7 @@ namespace gismo
    constraint.correct(ctx, dUbar, dUt)             // writes ctx.deltaU, ctx.deltaL; may overwrite ctx.relaxation
    corrector.apply(ctx, space)                     // relaxed apply + accumulate + ++iteration
    evaluate R and constraintResidual at the new working point; run the convergence test
-   \endcode
+   @endcode
 
    <b>Refactorization schedule.</b> With \f$q\f$ = quasi and interval \f$m\f$,
    K is assembled and factorized before update \f$k\f$ iff
@@ -59,9 +59,9 @@ namespace gismo
    Every operation is O(1) except apply(), which is O(n) plus one
    space.apply().
 
-   \tparam T coefficient type
+   @tparam T coefficient type
 
-   \ingroup gsStructuralAnalysis
+   @ingroup gsStructuralAnalysis
 */
 template<class T>
 class gsNewtonCorrector

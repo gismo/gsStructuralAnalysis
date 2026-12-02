@@ -83,7 +83,7 @@ public:
 /// gsStaticBase base functions
 public:
     /**
-        @brief Dynamic relaxation until convergence, see \ref gsStaticBase.
+        @brief Dynamic relaxation until convergence, see @ref gsStaticBase.
 
         Applies at most <tt>maxIt</tt> iterations, after the initial
         half step; iterations() is the number of iterations performed, so it

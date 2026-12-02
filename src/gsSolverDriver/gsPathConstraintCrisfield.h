@@ -104,7 +104,7 @@ namespace gismo
    Vector sizes: ctx.F, ctx.R, ctx.DeltaU, ctx.deltaU, dUt, dUbar have the
    tangent size \f$n\f$.
 
-   \ingroup gsStructuralAnalysis
+   @ingroup gsStructuralAnalysis
 */
 template<class T>
 class gsCrisfieldConstraint : public gsPathConstraint<T>
@@ -260,7 +260,7 @@ private:
    Vector sizes: ctx.F, ctx.DeltaU, dUt, dUbar have the tangent size
    \f$n\f$.
 
-   \ingroup gsStructuralAnalysis
+   @ingroup gsStructuralAnalysis
 */
 template<class T>
 class gsConsistentCrisfieldConstraint : public gsPathConstraint<T>

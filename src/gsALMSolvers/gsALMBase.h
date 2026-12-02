@@ -246,9 +246,9 @@ public:
     virtual T  solutionDL() const {return  m_DeltaL;}
     virtual const gsVector<T> & solutionV() const {return  m_V;}
 
-    /// Returns true iff the last computed (or set, see \ref setIndicator) stability is +1.
+    /// Returns true iff the last computed (or set, see @ref setIndicator) stability is +1.
     /// It is false if the solution is unstable, or if the stability has not been computed
-    /// (after construction, or after \ref initialize with \a stability = false).
+    /// (after construction, or after @ref initialize with \a stability = false).
     virtual bool isStable() const {return m_stability > 0;}
 
     // /// Returns the value of the deterimant of the jacobian

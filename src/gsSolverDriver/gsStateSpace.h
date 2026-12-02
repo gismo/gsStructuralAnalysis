@@ -59,7 +59,7 @@ template<class T> class gsFunctionalStateSpace;
 
    @tparam T coefficient type
 
-   \ingroup gsStructuralAnalysis
+   @ingroup gsStructuralAnalysis
 */
 template<class T>
 class gsStateSpace
@@ -233,7 +233,7 @@ public:
 
    @tparam T coefficient type
 
-   \ingroup gsStructuralAnalysis
+   @ingroup gsStructuralAnalysis
 */
 template<class T>
 class gsVectorStateSpace : public gsStateSpace<T>
@@ -310,7 +310,7 @@ private:
 
    @tparam T coefficient type
 
-   \ingroup gsStructuralAnalysis
+   @ingroup gsStructuralAnalysis
 */
 template<class T>
 class gsFunctionalStateSpace : public gsStateSpace<T>

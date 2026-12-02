@@ -115,7 +115,7 @@ namespace gismo
 
    @tparam T coefficient type
 
-   \ingroup gsStructuralAnalysis
+   @ingroup gsStructuralAnalysis
 */
 template<class T>
 class gsPathConstraint
@@ -176,7 +176,7 @@ public:
    The bordered system degenerates: \f$\delta\lambda=0\f$ and
    \f$\delta U=K^{-1}R\f$. \f$g\equiv 0\f$.
 
-   \ingroup gsStructuralAnalysis
+   @ingroup gsStructuralAnalysis
 */
 template<class T>
 class gsFixedConstraint : public gsPathConstraint<T>
@@ -224,7 +224,7 @@ public:
    coincide at 0, the only value \f$g\f$ takes. A zero target (\f$s=0\f$)
    gives \f$g=0\f$, never 0/0.
 
-   \ingroup gsStructuralAnalysis
+   @ingroup gsStructuralAnalysis
 */
 template<class T>
 class gsLoadConstraint : public gsPathConstraint<T>
@@ -283,7 +283,7 @@ private:
    bordered system (the dof is not controllable by \f$\lambda\f$ at this
    tangent) and is the one numerical case reported as failure.
 
-   \ingroup gsStructuralAnalysis
+   @ingroup gsStructuralAnalysis
 */
 template<class T>
 class gsDisplacementConstraint : public gsPathConstraint<T>
@@ -368,7 +368,7 @@ private:
    A zero or non-finite denominator is not a failure; the NaN or infinite
    update reaches the convergence tests.
 
-   \ingroup gsStructuralAnalysis
+   @ingroup gsStructuralAnalysis
 */
 template<class T>
 class gsRiksConstraint : public gsPathConstraint<T>

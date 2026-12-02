@@ -70,7 +70,7 @@ enum class gsResidualReference
 
    @tparam T coefficient type
 
-   \ingroup gsStructuralAnalysis
+   @ingroup gsStructuralAnalysis
 */
 template<class T>
 class gsConvergenceTest

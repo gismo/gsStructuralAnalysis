@@ -42,7 +42,7 @@ namespace gismo
 
    @tparam T coefficient type
 
-   \ingroup gsStructuralAnalysis
+   @ingroup gsStructuralAnalysis
 */
 template<class T>
 class gsTangentSolver

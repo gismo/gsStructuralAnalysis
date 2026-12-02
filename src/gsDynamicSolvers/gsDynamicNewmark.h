@@ -27,7 +27,7 @@ namespace gismo
     @brief Newmark time integration of \f$M\ddot U + C\dot U + F_{int}(U) = F_{ext}(t)\f$.
 
     \tparam T   coefficient type
-    \tparam _NL false: linear problem, one linear solve per step with the
+    @tparam _NL false: linear problem, one linear solve per step with the
                 predictor-corrector form; true: nonlinear problem, Newton
                 iteration on the acceleration.
 
