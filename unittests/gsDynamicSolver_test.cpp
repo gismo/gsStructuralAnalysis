@@ -16,6 +16,8 @@
                bitwise equal to that of a run that never failed.
     * Pure step: the pure step of gsTimeDriver equals the stateful step bitwise.
     * ExplicitEuler: on a linear problem the nonlinear branch with R = F - K U reproduces the linear branch.
+    * Rigid body: gsTimeDriver on a unit-quaternion state (torque-free rigid body, gyroscopic force through
+                  the damping force) conserves spatial angular momentum and kinetic energy to O(h^2).
 
     Setting the environment variable GSSA_STAGE0_PRINT prints the reference arrays as
     C++ initialisers to gsInfo and skips the comparison against the embedded references.
@@ -996,6 +998,168 @@ TEST(expliciteuler_nonlinear_matches_linear_on_linear_problem)
             CHECK_CLOSE(lin.solutionV()(i), nl.solutionV()(i), tol);
         }
     }
+}
+
+// ---- gsTimeDriver on a manifold state: torque-free rigid body ----
+
+namespace
+{
+
+typedef gsEigen::Matrix<real_t,3,1> RbVec3;
+typedef gsEigen::Matrix<real_t,3,3> RbMat3;
+
+// Skew matrix [a]x with [a]x b = a x b.
+RbMat3 rbSkew(const RbVec3 & a)
+{
+    RbMat3 S;
+    S <<     0, -a(2),  a(1),
+          a(2),     0, -a(0),
+         -a(1),  a(0),     0;
+    return S;
+}
+
+// Torque-free rigid body in the body frame, J w' + w x J w = 0, with the unit quaternion q (the
+// orientation, R(q) maps body to space) as manifold state. The driver's unknown increment is the
+// body-frame rotation vector, the retraction is q <- q (x) exp(s dU / 2), the velocity is the body
+// angular velocity w and the gyroscopic term w x J w enters as the damping force. The member order
+// is the construction order: the driver holds references to the problem and the space.
+struct RigidBodyRig
+{
+    RbVec3 J;                         // principal moments of inertia
+    gsEigen::Quaternion<real_t> qw;   // working orientation
+    gsEigen::Quaternion<real_t> qc;   // committed orientation
+    gsFunctionalStateSpace<real_t> S;
+    gsDynamicProblem<real_t> P;
+    gsTimeDriver<real_t> drv;
+
+    explicit RigidBodyRig(const RbVec3 & moments)
+    : J(moments),
+      qw(gsEigen::Quaternion<real_t>::Identity()),
+      qc(gsEigen::Quaternion<real_t>::Identity()),
+      S(gsStateSpace<real_t>::fromOps(3,
+          [this](const gsVector<real_t> & dU, real_t s)
+          {
+              const RbVec3 theta(s*dU(0), s*dU(1), s*dU(2));
+              const real_t angle = theta.norm();
+              if (angle > real_t(0))
+              {
+                  qw = qw * gsEigen::Quaternion<real_t>(gsEigen::AngleAxis<real_t>(angle, theta/angle));
+                  qw.normalize();
+              }
+              return true;
+          },
+          [this]() { qc = qw; return true; },
+          [this]() { qw = qc; return true; })),
+      P(), drv(P, S)
+    {
+        // R = 0 and K = 0: no internal or external force. The driver requires R sized 3 and a 3x3 K.
+        P.residual = [](real_t, gsVector<real_t> & R, gsEvalMode) { R.setZero(3); return true; };
+        P.jacobian = [](real_t, gsSparseMatrix<real_t> & K) { K.resize(3,3); K.setZero(); return true; };
+        P.mass     = [this](real_t, gsSparseMatrix<real_t> & M)
+        {
+            const RbMat3 Md = J.asDiagonal();
+            M = Md.sparseView();
+            return true;
+        };
+        // F_d = w x J w and its tangent C = dF_d/dw = [w]x J - [J w]x.
+        P.dampingForce = [this](real_t, const gsVector<real_t> & V, gsVector<real_t> & Fd)
+        {
+            const RbVec3 w(V(0), V(1), V(2));
+            Fd = w.cross(J.cwiseProduct(w));
+            return true;
+        };
+        P.damping = [this](real_t, const gsVector<real_t> & V, gsSparseMatrix<real_t> & C)
+        {
+            const RbVec3 w(V(0), V(1), V(2));
+            const RbMat3 Cd = rbSkew(w) * RbMat3(J.asDiagonal()) - rbSkew(J.cwiseProduct(w));
+            C = Cd.sparseView();
+            return true;
+        };
+    }
+};
+
+struct RigidBodyDrift
+{
+    bool allSucceeded;
+    real_t momentum;   // max_k |pi_k - pi_0| / |pi_0|
+    real_t energy;     // max_k |E_k - E_0| / E_0
+};
+
+// Integrates nSteps steps of size h from q = identity and w0 = (eps, 0, 1) on J = diag(1,2,3),
+// rho_inf = 1, and returns the largest relative drift of the spatial angular momentum R(q) J w
+// and of the kinetic energy w.J.w/2 over the run.
+RigidBodyDrift rigidBodyDrift(const real_t eps, const real_t h, const index_t nSteps)
+{
+    RbVec3 moments;
+    moments << 1, 2, 3;
+    RigidBodyRig rig(moments);
+    RbVec3 w0(eps, 0, 1);
+    const RbVec3 A0 = -(w0.cross(moments.cwiseProduct(w0))).cwiseQuotient(moments);
+
+    rig.drv.setRhoInf(real_t(1));
+    rig.drv.linearSolver().setSolver("LU", false);
+    rig.drv.setTest(gsTimeDriver<real_t>::makeNewmarkGate(real_t(1e-12), real_t(1e-12), 50));
+    rig.drv.setVelocity(gsVector<real_t>(w0));
+    rig.drv.setAcceleration(gsVector<real_t>(A0));
+
+    RigidBodyDrift out;
+    out.allSucceeded = rig.drv.setup();
+    out.momentum = 0;
+    out.energy = 0;
+    const RbVec3 pi0 = moments.cwiseProduct(w0);
+    const real_t E0 = real_t(0.5) * w0.dot(moments.cwiseProduct(w0));
+    for (index_t k = 0; k < nSteps && out.allSucceeded; ++k)
+    {
+        if (rig.drv.step(h) != gsStatus::Success)
+        {
+            out.allSucceeded = false;
+            break;
+        }
+        const gsVector<real_t> & V = rig.drv.velocity();
+        const RbVec3 w(V(0), V(1), V(2));
+        const RbVec3 Jw = moments.cwiseProduct(w);
+        const RbVec3 pi = rig.qc.toRotationMatrix() * Jw;
+        out.momentum = (std::max)(out.momentum, (pi - pi0).norm() / pi0.norm());
+        out.energy   = (std::max)(out.energy, math::abs(real_t(0.5)*w.dot(Jw) - E0) / E0);
+    }
+    return out;
+}
+
+} // anonymous namespace
+
+// Euler's torque-free rigid body J w' + w x J w = 0 with J = diag(1,2,3) conserves the spatial
+// angular momentum pi = R(q) J w exactly and the kinetic energy E = w.J.w/2 exactly (analytic
+// conservation laws, no reference solution needed). The start w0 = (0.1, 0, 1) spins about the
+// major axis with a perturbation, so |w| ~ 1 and T = 400*0.01 = 4 turns the body by about 4 rad,
+// far enough that a wrong angular momentum shows. The integrator is generalized-alpha at
+// rho_inf = 1 (trapezoidal Newmark) with the quaternion retraction q <- q (x) exp(s dU/2); it
+// conserves only to O(h^2). Measured on this problem (max over the run), unmutated:
+//     h = 0.01  : momentum 8.07e-7, energy 8.33e-8
+//     h = 0.005 : momentum 2.02e-7, energy 2.08e-8
+// i.e. both drifts fall by 4.0 when h is halved, which identifies the scheme error and not the
+// Newton gate (1e-12) as the source. The tolerances are 5 times the measured drift at h = 0.01:
+// 4e-6 for the momentum and 4e-7 for the energy; the ratio is held to [3.5, 4.5] around the
+// measured 4.0. With the gyroscopic force removed (dampingForce returning zero) the first step
+// moves w once by h A0/2, A0 = (0, 0.1, 0), and w is constant afterwards, so R(q) J w rotates
+// about a fixed axis: the relative momentum error reaches 2 |J w0 - (J w0.n) n| / |J w0| ~ 0.13
+// (n = w0/|w0|), about 3e4 times its tolerance. The start-up kick is orthogonal to J w0 and
+// changes E only at O(h^2), so both energy checks still pass.
+TEST(timedriver_rigid_body_conserves_momentum_and_energy)
+{
+    UNITTEST_TIME_CONSTRAINT(1000);
+    const real_t eps = real_t(0.1);
+    const RigidBodyDrift d1 = rigidBodyDrift(eps, real_t(0.01), 400);
+    const RigidBodyDrift d2 = rigidBodyDrift(eps, real_t(0.005), 800);
+    // every step, including the Newton solve of each, reports success
+    CHECK(d1.allSucceeded);
+    CHECK(d2.allSucceeded);
+    CHECK(d1.momentum < real_t(4e-6));
+    CHECK(d1.energy < real_t(4e-7));
+    // second-order convergence of the drift
+    CHECK(d1.momentum / d2.momentum > real_t(3.5));
+    CHECK(d1.momentum / d2.momentum < real_t(4.5));
+    CHECK(d1.energy / d2.energy > real_t(3.5));
+    CHECK(d1.energy / d2.energy < real_t(4.5));
 }
 
 }
