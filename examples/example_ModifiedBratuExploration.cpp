@@ -1609,8 +1609,8 @@ int main(int argc, char *argv[])
             if (Ulast.maxCoeff() - Ulast.minCoeff() < curveBSpreadTol(cv.points.size())) continue;
             solVector = Ulast;
             gsExprEvaluator<> ev(A);
-            gsParaviewCollection collection(dirname + "/branchBSolution", &ev);
-            collection.newTimeStep(&mp);
+            gsParaviewCollection<> collection(dirname + "/branchBSolution", ev);
+            collection.newTimeStep(mp);
             collection.addField(u_sol, "psi");
             collection.saveTimeStep();
             collection.save();

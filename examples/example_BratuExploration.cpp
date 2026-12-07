@@ -2276,8 +2276,8 @@ int main(int argc, char *argv[])
         // Minimal ParaView export of the peak (near-fold) solution field.
         solVector = pts[kmax].U;
         gsExprEvaluator<> ev(A);
-        gsParaviewCollection collection(dirname + "/foldSolution", &ev);
-        collection.newTimeStep(&mp);
+        gsParaviewCollection<> collection(dirname + "/foldSolution", ev);
+        collection.newTimeStep(mp);
         collection.addField(u_sol, "u");
         collection.saveTimeStep();
         collection.save();
