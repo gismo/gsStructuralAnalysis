@@ -248,9 +248,8 @@ public:
     /// @brief Saves the FULL landscape (all curves/points, including a stored
     /// deformed gsMultiPatch for every point that has one) to an HDF5 file.
     /// Whole-file rewrite (H5F_ACC_TRUNC); intended as a cheap crash checkpoint.
-    /// A second, brief write phase reopens the file to stamp the root-group
-    /// attribute "gsALMLandscapeSchemaVersion" (see hdf5SchemaVersion()) once the
-    /// first phase's handle has closed. Only available in gsHDF5-enabled builds.
+    /// The root group carries the attribute "gsALMLandscapeSchemaVersion"
+    /// (see hdf5SchemaVersion()). Only available in gsHDF5-enabled builds.
     /// Lets gsHDF5 errors propagate.
     void saveHDF5(const std::string & fname) const;
 

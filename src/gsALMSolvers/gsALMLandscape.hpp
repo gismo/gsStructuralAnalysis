@@ -196,7 +196,7 @@ void gsALMLandscape<T>::writeParaview(const std::string & basename, index_t npts
     // Ensure the target directory exists (basename may contain a path).
     gsFileManager::mkdir(gsFileManager::getPath(basename));
 
-    gsParaviewCollection collection(basename);
+    gsParaviewCollection<T> collection(basename);
 
     for (size_t i = 0; i != m_curves.size(); ++i)
     {
@@ -250,16 +250,17 @@ template <class T>
 void gsALMLandscape<T>::saveHDF5(const std::string & fname) const
 {
     {
-        // Whole-file rewrite: gsHDF5Writer opens with H5F_ACC_TRUNC, there is no
+        // Whole-file rewrite: the file is opened with H5F_ACC_TRUNC, there is no
         // append. All top-level names are created at the file root (flat scheme).
-        gsHDF5Writer writer(fname);
+        H5::H5File file(fname, H5F_ACC_TRUNC);
+        H5::Group root = file.openGroup("/");
 
         const index_t nc = static_cast<index_t>(m_curves.size());
 
         // structure: row c = [nPts_c, parentCurve_c, parentPointIdx_c]. Integer
-        // values are stored as T; the reader rounds them back with std::lround.
-        // An empty landscape is stored as a 0x3 matrix (verified accepted by the
-        // writer/HDF5 as a zero-extent dataspace; loadHDF5 reads it back as 0 rows).
+        // values are stored as T; loadHDF5 rounds them back with std::lround.
+        // An empty landscape is stored as a 0x3 matrix (a zero-extent
+        // dataspace); loadHDF5 reads it back as 0 rows.
         gsMatrix<T> structure(nc, 3);
         for (index_t c = 0; c != nc; ++c)
         {
@@ -267,7 +268,7 @@ void gsALMLandscape<T>::saveHDF5(const std::string & fname) const
             structure(c,1) = static_cast<T>(m_curves[c].parentCurve);
             structure(c,2) = static_cast<T>(m_curves[c].parentPointIdx);
         }
-        writer.write("structure", structure);
+        gismo::write(root, "structure", structure);
 
         for (index_t c = 0; c != nc; ++c)
         {
@@ -301,45 +302,35 @@ void gsALMLandscape<T>::saveHDF5(const std::string & fname) const
                 bProbes(p,0) = static_cast<T>(pt.bracketProbes);
                 multRed(p,0) = pt.multiplicityReduced ? static_cast<T>(1) : static_cast<T>(0);
             }
-            writer.write(almCurveName(c,"U"),         U);
-            writer.write(almCurveName(c,"L"),         L);
-            writer.write(almCurveName(c,"stability"), stab);
-            writer.write(almCurveName(c,"negatives"), neg);
-            writer.write(almCurveName(c,"bif"),       bif);
-            writer.write(almCurveName(c,"hasgeom"),   hasgeom);
-            writer.write(almCurveName(c,"equilibrium"), eq);
-            writer.write(almCurveName(c,"unresolved"),  unres);
-            writer.write(almCurveName(c,"bracketLo"),     bLo);
-            writer.write(almCurveName(c,"bracketHi"),     bHi);
-            writer.write(almCurveName(c,"bracketProbes"), bProbes);
-            writer.write(almCurveName(c,"multiplicityReduced"), multRed);
+            gismo::write(root, almCurveName(c,"U"),         U);
+            gismo::write(root, almCurveName(c,"L"),         L);
+            gismo::write(root, almCurveName(c,"stability"), stab);
+            gismo::write(root, almCurveName(c,"negatives"), neg);
+            gismo::write(root, almCurveName(c,"bif"),       bif);
+            gismo::write(root, almCurveName(c,"hasgeom"),   hasgeom);
+            gismo::write(root, almCurveName(c,"equilibrium"), eq);
+            gismo::write(root, almCurveName(c,"unresolved"),  unres);
+            gismo::write(root, almCurveName(c,"bracketLo"),     bLo);
+            gismo::write(root, almCurveName(c,"bracketHi"),     bHi);
+            gismo::write(root, almCurveName(c,"bracketProbes"), bProbes);
+            gismo::write(root, almCurveName(c,"multiplicityReduced"), multRed);
 
             // One gsMultiPatch group per point that carries a stored geometry.
             for (index_t p = 0; p != nPts; ++p)
                 if (cur.points[p].deformed.nPatches() != 0)
-                    writer.write(almPointMpName(c,p), cur.points[p].deformed);
+                    gismo::write(root, almPointMpName(c,p), cur.points[p].deformed);
         }
-    }   // writer's H5File closes here
-
-    // The schema marker is stamped in a second pass: gsHDF5Writer keeps its
-    // H5File private, so there is no way to attach a root attribute while it is
-    // open, and HDF5 refuses a second conflicting open on a file still held for
-    // writing. This is safe only because gsHDF5Writer's constructor opens with
-    // H5F_ACC_TRUNC, recreating the file empty on every save, so the reopened
-    // root group never already carries the attribute; if gsHDF5Writer ever
-    // gains an append mode, this write needs an attrExists() + removeAttr()
-    // guard first.
-    H5::H5File file(fname, H5F_ACC_RDWR);
-    H5::Group root = file.openGroup("/");
-    internal::h5WriteAttr(root, almSchemaAttrName, (int)hdf5SchemaVersion());
+        // Schema marker on the root group; loadHDF5 checks it before reading.
+        internal::h5WriteAttr(root, almSchemaAttrName, (int)hdf5SchemaVersion());
+    }   // H5File closes here
 }
 
 template <class T>
 void gsALMLandscape<T>::loadHDF5(const std::string & fname)
 {
     {
-        // Probe the schema marker before touching m_curves or opening a
-        // gsHDF5Reader, so a rejected load leaves the landscape unchanged and
+        // Probe the schema marker before touching m_curves or opening the
+        // data file, so a rejected load leaves the landscape unchanged and
         // fails before any dataset read that could throw an opaque
         // H5::FileIException instead of an explicit message.
         H5::H5File file(fname, H5F_ACC_RDONLY);
@@ -357,14 +348,15 @@ void gsALMLandscape<T>::loadHDF5(const std::string & fname)
             "schema version " << found << ", but this build's loadHDF5 requires "
             "version " << hdf5SchemaVersion() << ". Regenerate the checkpoint "
             "with this build.");
-    }   // probe handle closes before the reader opens
+    }   // probe handle closes before the data file opens
 
     m_curves.clear();
 
-    gsHDF5Reader reader(fname);
+    H5::H5File rfile(fname, H5F_ACC_RDONLY);
+    H5::Group rroot = rfile.openGroup("/");
 
     gsMatrix<T> structure;
-    reader.read("structure", structure);
+    gismo::read(rroot, "structure", structure);
 
     const index_t nc = structure.rows();
     m_curves.resize(nc);
@@ -382,22 +374,22 @@ void gsALMLandscape<T>::loadHDF5(const std::string & fname)
 
         gsMatrix<T> U, L, stab, neg, bif, hasgeom, eq, unres;
         gsMatrix<T> bLo, bHi, bProbes, multRed;
-        reader.read(almCurveName(c,"U"),         U);
-        reader.read(almCurveName(c,"L"),         L);
-        reader.read(almCurveName(c,"stability"), stab);
-        reader.read(almCurveName(c,"negatives"), neg);
-        reader.read(almCurveName(c,"bif"),       bif);
-        reader.read(almCurveName(c,"hasgeom"),   hasgeom);
-        reader.read(almCurveName(c,"equilibrium"), eq);
-        reader.read(almCurveName(c,"unresolved"),  unres);
+        gismo::read(rroot, almCurveName(c,"U"),         U);
+        gismo::read(rroot, almCurveName(c,"L"),         L);
+        gismo::read(rroot, almCurveName(c,"stability"), stab);
+        gismo::read(rroot, almCurveName(c,"negatives"), neg);
+        gismo::read(rroot, almCurveName(c,"bif"),       bif);
+        gismo::read(rroot, almCurveName(c,"hasgeom"),   hasgeom);
+        gismo::read(rroot, almCurveName(c,"equilibrium"), eq);
+        gismo::read(rroot, almCurveName(c,"unresolved"),  unres);
         // Unconditional, like every field above: loadHDF5 validated the schema
         // version before reaching this point, so a file that lacks these datasets
         // has already been rejected with an explicit message. Adding, removing or
         // renaming any dataset here requires bumping hdf5SchemaVersion().
-        reader.read(almCurveName(c,"bracketLo"),     bLo);
-        reader.read(almCurveName(c,"bracketHi"),     bHi);
-        reader.read(almCurveName(c,"bracketProbes"), bProbes);
-        reader.read(almCurveName(c,"multiplicityReduced"), multRed);
+        gismo::read(rroot, almCurveName(c,"bracketLo"),     bLo);
+        gismo::read(rroot, almCurveName(c,"bracketHi"),     bHi);
+        gismo::read(rroot, almCurveName(c,"bracketProbes"), bProbes);
+        gismo::read(rroot, almCurveName(c,"multiplicityReduced"), multRed);
 
         cur.points.resize(nPts);
         for (index_t p = 0; p != nPts; ++p)
@@ -415,7 +407,7 @@ void gsALMLandscape<T>::loadHDF5(const std::string & fname)
             pt.bracketProbes = static_cast<index_t>(std::lround(bProbes(p,0)));
             pt.multiplicityReduced = (std::lround(multRed(p,0)) != 0);
             if (std::lround(hasgeom(p,0)) != 0)
-                reader.read(almPointMpName(c,p), pt.deformed);
+                gismo::read(rroot, almPointMpName(c,p), pt.deformed);
         }
     }
 }
