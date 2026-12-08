@@ -31,7 +31,7 @@
     u* = (1,0), lambda* = 1. Stable for u1<1, unstable for u1>1. The critical
     mode at the fold is V = (1,0)^T, so |V.Force|/|Force| = 1 >> tol => LIMIT
     point (contrast fixture P). The path crosses lambda = 0 a second time at
-    u1 = 2, which is the M6 (phi = |U|/(|L| |f|)) lever.
+    u1 = 2, where Crisfield's secant-branch scaling phi = |U|/(|L| |f|) divides by the load factor.
 
     == Fixture F-n (padded fold) ==
     Fixture F with n-2 extra DECOUPLED unit DOFs:
@@ -58,9 +58,9 @@
         |V.f_s|/|f_s| = |V.f|/|f|            UNCHANGED.
     Every quantity a scale-invariant arc-length method may depend on is therefore
     invariant under s, which makes s the lever that exposes every scale-dependence
-    bug (C1, M3, ...). s = 1 reproduces the historic fixtures BIT-EXACTLY
-    (multiplication by 1.0 is exact in IEEE754 and the expression trees are
-    unchanged).
+    bug (e.g. a singular-point test on the raw product |V.f|, or a root selection weighted
+    by phi^2 instead of phi^2|f|^2). s = 1 reproduces the unscaled fixtures BIT-EXACTLY
+    (multiplication by 1.0 is exact in IEEE754 and the expression trees are identical).
 
     == Fixture A (asymmetric fold) ==
     The only fixture whose LEFT and RIGHT null vectors
@@ -274,10 +274,11 @@
     formula's relative error against the exact derivative above is z^2/6 with z the argument of
     its sinh (or the sum of the two z^2/6 terms for D3F) -- O(eps^2), never zero.
 
-    == Fixture F7 (round-off F_mu, the CH defect reproduction) ==
+    == Fixture F7 (round-off F_mu) ==
     U = (x,y,z1,z2), L = mu: the D4 pair (x,y) of fixture F1's axis/diagonal algebra, WITHOUT its w
     coupling, padded with two decoupled regular unknowns z1,z2 so that p = min(MaxKernelDim+1,n) =
-    3 < n = 4, exactly as at the CH points (n = 255):
+    3 < n = 4, the same p < n situation as at the double points on the trivial branch of a
+    Cahn-Hilliard discretisation with n = 255 unknowns:
         R = ( mu*x - x^3 - b*x*y^2,  mu*y - y^3 - b*y*x^2,  2*z1,  3*z2 )
         J = [ [ mu-3x^2-by^2, -2bxy,        0, 0 ],
               [ -2bxy,        mu-3y^2-bx^2, 0, 0 ],
@@ -300,7 +301,7 @@
         rangeResidual = max_j|<phi_j,eta_hat>|/||eta_hat||
                        in [ ||P*eta_hat||/(sqrt(2)*||eta_hat||), ||P*eta_hat||/||eta_hat|| ]
                        = [ sqrt(0.05/2/0.79), sqrt(0.05/0.79) ] ~= [0.1779, 0.2516],
-    INDEPENDENT of noise (the CH early check measured 0.06-0.23 on the same kind of point): this is
+    INDEPENDENT of noise (measured 0.06-0.23 at those Cahn-Hilliard points): this is
     exactly why the ratio-alone rule misclassifies a structurally-zero F_mu as out of range. The
     curve argument decides it correctly instead, from the trivial-branch tangent (Udot=0,Ldot=1):
     F_mu = -F_psi(Udot/Ldot) = 0 in R(F_psi) EXACTLY, whatever noise's magnitude.
@@ -330,32 +331,6 @@
 #include <gsCore/gsLinearAlgebra.h>
 #include <gsStructuralAnalysis/src/gsStructuralAnalysisTools/gsStructuralAnalysisTypes.h>
 
-// ---------------------------------------------------------------------------
-// Marker for a test that pins a defect which is KNOWN-UNFIXED today.
-//
-// The assertions below the marker are still COMPILED (so they cannot bit-rot)
-// but are not EXECUTED, which keeps the committed suite green. Every use is
-// accompanied by a
-//      // DISABLED(task NN, <finding>): <one-line reason>
-// comment above the TEST, so
-//      grep -rn "DISABLED(task" optional/gsStructuralAnalysis/unittests
-// lists everything that is waiting on a fix, with the task that will enable it.
-//
-// Build with -DGSALM_RUN_DISABLED_TESTS to run them all and see which fixes have
-// landed.
-// ---------------------------------------------------------------------------
-#ifdef GSALM_RUN_DISABLED_TESTS
-#  define GSALM_DISABLED(task, finding, reason) ((void)0)
-#else
-#  define GSALM_DISABLED(task, finding, reason)                                 \
-    do {                                                                        \
-        gsInfo << "  [DISABLED(" << task << ", " << finding << ")] "             \
-               << reason                                                        \
-               << " -- assertions below are compiled, not executed.\n";         \
-        return;                                                                 \
-    } while (false)
-#endif
-
 namespace gsALMTest
 {
 
@@ -366,7 +341,7 @@ typedef gsStructuralAnalysisOps<real_t>::ALResidual_t ALMResidual_t;
 typedef gsStructuralAnalysisOps<real_t>::ALForce_t    ALMForce_t;
 
 // ---------------------------------------------------------------------------
-// Dense 2x2 -> sparse, in the exact order the historic fixtures used.
+// Dense 2x2 -> sparse, all four entries stored (exact zeros included).
 // ---------------------------------------------------------------------------
 inline void toSparse2(const gsMatrix<real_t> & K, gsSparseMatrix<real_t> & m)
 {
@@ -768,7 +743,7 @@ inline AlmBranchProblem expRidgeBranchProblem(bool honourL = true)
 }
 
 // ---------------------------------------------------------------------------
-// Fixture F7 (round-off F_mu, the CH defect reproduction). See the file header.
+// Fixture F7 (round-off F_mu). See the file header.
 // ---------------------------------------------------------------------------
 inline gsMatrix<real_t> roundoffFmuJacobianDense(const gsVector<real_t> & U, real_t mu, real_t b)
 {
@@ -801,7 +776,7 @@ inline gsVector<real_t> roundoffFmuNoise()
 }
 
 /// F7: the D4 pair (x,y) of fixture F1's axis/diagonal algebra without its w coupling, padded with
-/// two regular unknowns z1,z2 so that p = 3 < n = 4, as at the CH points. F_mu = (x,y,0,0) is
+/// two regular unknowns z1,z2 so that p = 3 < n = 4. F_mu = (x,y,0,0) is
 /// EXACTLY zero, structurally, on the trivial branch U = 0 -- see the file header.
 inline AlmBranchProblem roundoffFmuBranchProblem(real_t b = 3.0, real_t noise = 1e-17)
 {
@@ -983,8 +958,8 @@ inline AlmProblem foldProblemPadded(index_t n, real_t s = 1.0)
 
 /// A LINEAR 2-DOF control problem: F_int(u) = diag(2,1)*u, Force = s*(1,0)^T.
 /// No fold, no bifurcation; every quantity that is exact only for a linear
-/// internal force (e.g. gsALMCrisfield's complex-root fallback, see M4) must be
-/// correct here both before and after a fix.
+/// internal force (e.g. gsALMCrisfield's complex-root fallback, which must recover the
+/// internal force from the residual rather than as K_T*(U+DeltaU)) is exact here.
 inline AlmProblem linearProblem(real_t s = 1.0)
 {
     AlmProblem p;

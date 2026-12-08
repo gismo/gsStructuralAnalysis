@@ -40,6 +40,10 @@ void gsALMBase<T>::defaultOptions()
     m_options.addInt ("BifurcationMethod","Bifurcation Identification based on: -1: nothing, 0: Determinant;  1: Eigenvalue",bifmethod::Eigenvalue);
 
     m_options.addInt ("SingularPointFailure","What to do when a singular point determination fails?: 0 = Proceed without singular point (keep the original solution); 1 = Apply the last (non-converged) solution anyway",SPfail::With);
+    // Home-made engineering constant: SingularPointTestTol = 1e-4, calibrated by measurement: see
+    // "Provisional: the SingularPointTestTol default" in the class documentation (gsALMBase.h).
+    // pde2path's foldtol = 1e-3 (libs/p2p/stanparam.m:65) thresholds a different, un-normalised
+    // quantity (libs/p2p/bifdetec.m:123-127).
     m_options.addReal("SingularPointTestTol", "Detection tolerance for singular points. The cosine |V.f|/|f| of the (normalised) mode shape and the forcing should be below this tolerance for a branch point (dimensionless, in [0,1])", 1e-4);
     m_options.addReal("SingularPointModeTol","Convergence tolerance for the critical-mode "
                       "inverse power iteration (direction change per sweep, measured up to "
@@ -48,11 +52,19 @@ void gsALMBase<T>::defaultOptions()
 
     m_options.addReal("SingularPointComputeTolE", "Tolerance for the extended iterations to compute a bifurcation point", 1e-10);
     m_options.addReal("SingularPointComputeTolB", "Tolerance for the bisection iterations to compute a bifurcation point. If tol = 0, no bi-section method is used.", 0);
+    // SingularPointBisIt plays the role of pde2path's bisecmax (libs/p2p/bifdetec.m:42-100;
+    // default bisecmax = 10, libs/p2p/stanparam.m:61). The default 40 is home-made, not
+    // pde2path's value.
+    // Home-made engineering constant: 40; no calibration or measurement is recorded. With one
+    // halving of the bracket per probe (see the description), 40 probes narrow it to 2^-40
+    // (about 9.1e-13) of dLb.
     m_options.addInt ("SingularPointBisIt", "Bisection stage's OWN probe budget (number of "
       "step() calls _bisectionSolve may spend localizing the crossing), independent of "
       "MaxIter (pde2path bifdetec's bisecmax). Bisection halves the bracket per probe, so "
       "the budget needed scales as ~log2(dLb/desired resolution); raise it for a larger "
       "dLb or a tighter SingularPointComputeTolB.", 40);
+    // Home-made convention: SingularPointComposite (no reference code has this switch); its
+    // reason is given at the termination test of _extendedSystemSolve.
     m_options.addSwitch("SingularPointComposite","Extended-system solve also requires the equilibrium residuals (TolF/TolU) at termination",false);
 
     m_options.addReal("BranchTangentPerturbation",
@@ -60,6 +72,11 @@ void gsALMBase<T>::defaultOptions()
       "(computeBranchTangent). pde2path's own value and warning: 'don't choose del too small' "
       "-- the two K_T assemblies are differenced, so del below the assembler's noise floor "
       "returns noise.", 1e-3);
+    // Home-made engineering constant: BranchTangentTol = 1e-2, 10x the default
+    // BranchTangentPerturbation del = 1e-3, the relative resolution of the finite-differenced ABE
+    // coefficients (reason in the description below and in step 8 of computeBranchTangent). No
+    // calibration or measurement of the factor 10 is recorded; the value does not follow a changed
+    // BranchTangentPerturbation.
     m_options.addReal("BranchTangentTol",
       "RELATIVE floor below which an ABE quantity counts as zero in computeBranchTangent "
       "(alpha1bar against the magnitude of its own two terms; the load share of the incoming "
@@ -186,7 +203,7 @@ T gsALMBase<T>::resetLength()
   // while no step has been accepted yet.
   // @note In the adaptive branch the guard is inert: computeLength() re-establishes
   //       m_arcLength_prev = m_arcLength itself, which is the accepted-step semantics
-  //       introduced by the setLength() fix and is deliberately left alone here.
+  //       of setLength(), deliberately left alone here.
   m_arcLength = m_arcLength_ori;
   if (!m_stepTaken)
     m_arcLength_prev = m_arcLength;
@@ -245,7 +262,7 @@ void gsALMBase<T>::computeResidualNorms(bool extendedSolve)
     // ||deltaU||/(TolU*||U||) for the solve to be able to stop there. The binding
     // requirement across the measured traps is 0.0417 (the shear crossing whose seed is
     // farthest from round-off); the ceiling is 0.4246 (the one case,
-    // B6/riks_fold_extended_solve, whose basis already reflects a genuine,
+    // the riks_fold_extended_solve test (gsALMExploration_test.cpp), whose basis already reflects a genuine,
     // non-degenerate first correction and must stay bit-identical -- measured against
     // the SAME ||U+DeltaU|| the code floors against here, 0.424606/1.0000). 1e-1 sits
     // in that (0.0417, 0.4246) window, 0.38 decades above the binding requirement and
@@ -572,9 +589,8 @@ void gsALMBase<T>::_computeSingularPoint(const gsVector<T> & U, const T & L, boo
   // arguments are the requested state, so leaving the solver there is the consistent
   // contract; see the doxygen on computeSingularPoint.
   //
-  // NOT changed here: m_deltaU is left alone, so computeJacobian(m_U,m_deltaU) still uses
-  // whatever increment the last step left. That staleness is pre-existing (it was equally
-  // stale before, only at a different point) and is out of scope for this fix.
+  // m_deltaU is not assigned here, so computeJacobian(m_U,m_deltaU) uses whatever
+  // increment the last step left.
   //
   // Captured BEFORE the assignments below overwrite it: the solver's own incumbent state is
   // the far bracket endpoint _bisectionSolve needs (see the comment block above this one --
@@ -655,10 +671,10 @@ void gsALMBase<T>::_computeSingularPoint(const gsVector<T> & U, const T & L, boo
     // convention instead.
     //
     // Thrown AFTER m_U = U; m_L = L; on purpose: the ~13 in-tree callers that discard the
-    // status keep exactly the state contract they have today.
+    // status keep the state contract documented on computeSingularPoint.
     //
     // The code 1 (-> gsStatus::NotConverged) is shared with the non-convergence throw
-    // above AND with the (new) Unresolved outcome. Since gsStatus is shared with
+    // above AND with the Unresolved outcome. Since gsStatus is shared with
     // gsDynamicSolvers and gsAPALM, no enumerator is added for either cause; the MESSAGE
     // (unconditional, not gated on m_verbose) and singularPointVerdict() are the
     // discriminators -- see the caller contract on _testSingularPoint / singularPointVerdict.
@@ -681,7 +697,7 @@ void gsALMBase<T>::_computeSingularPoint(const gsVector<T> & U, const T & L, boo
     // here, so `false` is the accurate report.
     // Placement is load-bearing and mirrors the `test` branch above: it sits AFTER
     // m_U = U; m_L = L; and BEFORE the throw, so the ~13 in-tree callers that discard the
-    // status keep exactly the state contract they have today.
+    // status keep the state contract documented on computeSingularPoint.
     m_converged = false;
     throw 1;
   }
@@ -806,6 +822,11 @@ bool gsALMBase<T>::_computeCriticalMode(index_t maxIt, T tol)
   // mode is a pure function of (K_T, maxIt, tol). This matters: the alternative
   // "warm-start from the previously converged mode" would make a CLASSIFICATION depend on
   // the path taken to reach the point.
+  // Home-made convention: the fixed-seed LCG start (the seed is arbitrary; no reason for its
+  // value is recorded) and the up-to-sign distance of _inversePowerSweeps. Inverse iteration
+  // itself is the textbook method; pde2path computes the critical modes with eigs(Gu,1,0)
+  // (shift-invert) instead (libs/p2p/bifdetec.m:123-124; swibra.m:53,56 does the same
+  // through myeigs(Gu,M,j,0,...)).
   //
   // The sweep LOOP itself is shared with the left-mode iteration via _inversePowerSweeps
   // (see that function for the termination argument); this function only seeds m_V and
@@ -928,7 +949,7 @@ bool gsALMBase<T>::_testSingularPoint(bool jacobian)
   this->_computeCriticalMode(m_SPTestIt, m_SPModeTol);
   this->_computeCriticalModeLeft(m_SPTestIt, m_SPModeTol);
 
-  // C3(d) bands, taken from the pre-existing warning gate (historically
+  // Three bands, taken from the warning gate (
   // !converged && !(dist < m_SPTestTol)) and its reasoning: a direction error well below
   // the verdict threshold can change neither the limit-vs-branch verdict nor the
   // branch-switch direction, so only a mode that has NOT reached that resolution is a
@@ -938,12 +959,14 @@ bool gsALMBase<T>::_testSingularPoint(bool jacobian)
   //                                                                  SILENTLY (see below)
   //   unresolved (m_SPTestTol > 0 && !(m_SPModeError < m_SPTestTol)): REFUSE
   // The m_SPTestTol > 0 guard is load-bearing, not cosmetic:
-  // unittests/gsALMSolvers_test.cpp:1620 sets SingularPointTestTol = 0.0 deliberately, to
+  // TEST(converged_is_not_stale_after_limit_point) in unittests/gsALMSolvers_test.cpp sets
+  // SingularPointTestTol = 0.0 deliberately, to
   // starve the branch verdict BY CONSTRUCTION (a cosine is never < 0); without the guard
   // !(d < 0) is always true and that configuration would refuse every point regardless of
   // mode quality. Triggering the refusal on !converged alone would be WRONG for the same
   // reason: with the tightened SingularPointModeTol a mode that lands at, say, 1e-7 would
   // be refused although its error cannot move a 1e-6 verdict.
+  // Home-made convention: these bands; see the class documentation (gsALMBase.h).
   if (m_SPTestTol > (T)0 && !(m_SPModeError < m_SPTestTol))
   {
     m_SPverdict = SPverdict::Unresolved;
@@ -961,7 +984,7 @@ bool gsALMBase<T>::_testSingularPoint(bool jacobian)
   // a branch point rather than a limit point. By the fundamental theorem of linear
   // algebra, range(K_T) is the orthogonal complement of ker(K_T^T) -- NOT of ker(K_T) --
   // so the vector that must be tested against f is the LEFT null vector psi, not the right
-  // one phi (pde2path bifdetec.m:120-131 uses the same left-vector criterion, correct
+  // one phi (pde2path bifdetec.m:120-129 uses the same left-vector criterion, correct
   // under follower / state-dependent loads where K_T need not be symmetric). The two
   // coincide only when K_T is symmetric, which is exactly the concession
   // gsALMCrisfield.h's _chartSingularityProbe doxygen (~350-359) already makes for the
@@ -979,6 +1002,9 @@ bool gsALMBase<T>::_testSingularPoint(bool jacobian)
   // on a normalised model (||f|| << 1), where even genuine limit points pass. The cosine is
   // dimensionless, so m_SPTestTol is a genuine angle tolerance: |cos| = O(1) at a limit
   // point (f not in range(K_T)) and |cos| -> 0 at a branch point (f in range(K_T)).
+  // Home-made convention: the normalisation by ||f||. pde2path tests the raw del = Glam'*psi
+  // instead, with psi scaled by psi/(phi'*psi) (libs/p2p/bifdetec.m:123-127), against
+  // foldtol = 1e-3 (libs/p2p/stanparam.m:65).
   //
   // Degenerate ||f|| = 0: the DIRECTION of f is undefined, so no value is "the limit" of
   // the cosine (which is scale-invariant and does NOT tend to 0 as f -> 0 along a fixed
@@ -998,8 +1024,7 @@ bool gsALMBase<T>::_testSingularPoint(bool jacobian)
   // reachable through a diverging corrector or a forcing callback evaluated at a
   // diverged state - is never silent either. Its CLASSIFICATION is deliberately left
   // alone: only ||f|| == 0 takes the convention below, so a NaN keeps propagating into
-  // dot and fails the comparison, i.e. it still yields "limit point" exactly as it did
-  // before this criterion was normalised.
+  // dot and fails the comparison, i.e. it yields "limit point".
   if (!(Fnorm > (T)0))
     gsWarn<<"_testSingularPoint: the forcing at the tested state has |f| = "<<Fnorm
           <<" (vanishing or not finite); the limit-vs-branch test is degenerate.\n";
@@ -1121,7 +1146,7 @@ void gsALMBase<T>::_computeStability(const gsVector<T> & x, bool jacobian, T shi
   // write and stability() drift into opposite polarities.
   m_stability = this->stability();
 
-  // ---- AUTO-07p fold test function (toolboxae.f90:703-747); see foldTestFunction().
+  // ---- AUTO-07p fold test function (toolboxae.f90:703-747, not verified against the primary text); see foldTestFunction().
   // Only on the jacobian=true path: there m_solver holds the factorization of the
   // tangent AT x, which is the only state for which this number means anything. On the
   // jacobian=false path (the per-iteration calls from _step()) it is set to NaN rather
@@ -1243,7 +1268,7 @@ bool gsALMBase<T>::_extendedSystemSolve(const gsVector<T> & U, const T L, const 
       _stepOutputExtended();
 
     // termination criteria
-    // Fix C (opt-in via "SingularPointComposite"): when enabled, the converged
+    // Composite termination (opt-in via "SingularPointComposite"): when enabled, the converged
     // singular point must also lie on the equilibrium manifold (TolF/TolU), not
     // merely where ||K.V||->0. That set is generally a whole CURVE through the singular
     // point -- on the modified-Bratu benchmark the tangent is singular along
@@ -1252,6 +1277,8 @@ bool gsALMBase<T>::_extendedSystemSolve(const gsVector<T> & U, const T L, const 
     // point (gsALMExploration does) has to know which of the two it got. Default OFF
     // => the test reduces to the plain ||K.V||-only criterion, unchanged for every caller
     // that leaves SingularPointComposite at its default.
+    // Home-made convention: with SingularPointComposite off the solve stops on
+    // ||K_T (V+DeltaV)|| < tol alone. The reason is the one above; no reference stops this way.
     if ( m_residueKTPhi < tol &&
          (!m_SPComposite || (m_residueF < m_toleranceF && m_residueU < m_toleranceU)) )
     {
@@ -1271,7 +1298,7 @@ bool gsALMBase<T>::_extendedSystemSolve(const gsVector<T> & U, const T L, const 
     if (m_numIterations == m_maxIterations-1)
     {
       gsInfo<<"Warning: Extended iterations did not converge! \n";
-      // The two branches below are DELIBERATE,
+      // Home-made convention: the two branches below are DELIBERATE,
       // option-selected, default-ON policy, not an accidental leak of a failed solve's
       // state. "SingularPointFailure" == SPfail::With (== 1, the default, gsALMBase.hpp
       // ~line 42) commits m_U/m_L/m_V from the last (non-converged) increment;
@@ -1284,8 +1311,12 @@ bool gsALMBase<T>::_extendedSystemSolve(const gsVector<T> & U, const T L, const 
       // that status but does NOT undo m_V. Changing this block (guard or save/restore)
       // is therefore a behavioural change reaching every default-configuration ALM
       // consumer, and must not be made without a deliberate decision to do so --
-      // see TEST(...) in gsALMSolvers_test.cpp for the pinning test that keeps this
+      // see TEST(extended_solve_failure_commit_is_gated_by_SingularPointFailure) in
+      // gsALMSolvers_test.cpp for the pinning test that keeps this
       // legible and non-drifting. Do not "fix" this without a fresh decision.
+      // pde2path with its spectral check (p.sw.bifcheck = 2; the default is 1,
+      // libs/p2p/stanparam.m:74) discards a localisation that does not converge
+      // (libs/p2p/bifdetec.m:103-105, |Re mu| > mu2 -> bif = 0).
       if (m_SPfail==1)
       {
         m_U += m_DeltaU;
@@ -1344,6 +1375,11 @@ void gsALMBase<T>::_extendedSystemIteration()
   // factorize a shifted COPY so m_jacMat itself stays unshifted. On any tangent
   // that factorizes cleanly (the common/shell path) no shift is applied and the
   // result is bit-identical to before.
+  // Home-made engineering constant: sigma = 1e-12*max(1, max_k |M_kk|), the factor 100 and the
+  // three attempts; no calibration or measurement is recorded. No counterpart was found in LOCA's
+  // bordering solver or in pde2path. Exercised by
+  // TEST(extended_system_shift_ladder_survives_an_exactly_singular_tangent) in
+  // unittests/gsALMSolvers_test.cpp.
   auto factorizeShifted = [this](const gsSparseMatrix<T> & M)
   {
     try { this->factorizeMatrix(M); return; }
@@ -1440,10 +1476,10 @@ bool gsALMBase<T>::_bisectionSolve(const gsVector<T> & U, const T L, const T tol
   const gsVector<T> Uprev_entry = m_Uprev;
   const T           Lprev_entry = m_Lprev;
   // Store original arc length
-  const real_t dL = m_arcLength; // NOTE (pre-existing): real_t, not T - a narrowing for non-double T
-  // The step()s below overwrite m_arcLength_prev with a bisection-INTERNAL length. Before
-  // m_arcLength_prev became persistent (see setLength()), the consumer's next setLength()
-  // happened to repair that; now nothing does, so save and restore it here as well.
+  const real_t dL = m_arcLength; // NOTE: real_t, not T - a narrowing for non-double T
+  // The step()s below overwrite m_arcLength_prev with a bisection-INTERNAL length.
+  // m_arcLength_prev is persistent (see setLength()) and nothing downstream repairs it, so it
+  // is saved here and restored after the bisection.
   const T dLprev = m_arcLength_prev;
   const bool adaptiveBool = m_adaptiveLength;
   m_adaptiveLength = false;
@@ -1621,7 +1657,7 @@ void gsALMBase<T>::switchBranch()
   // @note A caller that issues setPrevious() AFTER switchBranch() re-installs a secant and
   //       defeats this reset; the in-tree callers only follow with setLength(), which does
   //       not touch (m_Uprev,m_Lprev) and (once a step has been taken) not m_arcLength_prev
-  //       either, so the fix composes with the setLength()/setPrevious() rules.
+  //       either, so this reset composes with the setLength()/setPrevious() rules.
   m_DeltaLold = 0.0;
   m_DeltaUold.setZero();
   m_Uprev = m_U;
@@ -1638,8 +1674,8 @@ bool gsALMBase<T>::_assembleBranchJacobian(const gsVector<T> & U, const T L, gsS
 }
 
 // TRUE emanating branch tangent at a simple (multiplicity-1) branch point, by the
-// algebraic branching equation (ABE) of pde2path's swibra.m (lines 31,41-72). Ported
-// verbatim, including the two things the summary that motivated this task omitted:
+// algebraic branching equation (ABE) of pde2path's swibra.m (lines 31,41-72), ported
+// verbatim, including:
 //  (1) the "if any(Gud)" TRIVIAL-branch case (swibra.m:61,68-70): K_T not varying along
 //      phi1 (a LINEAR problem) is not a failure, tau1 = [phi1;0];
 //  (2) del = 1e-3 with pde2path's own warning "don't choose del too small!".
@@ -1660,22 +1696,24 @@ gsALMBase<T>::computeBranchTangent(const gsVector<T> & Ustar, const T & Lstar,
   // gsALMLoadControl on a pure-displacement vector, so every normalisation here must
   // tolerate both a throw and a non-positive/non-finite result.
   //
-  // DEVIATION from the spec's literal guard ("fall back ... when it throws or returns a
-  // value that is not > 0 / not finite"), MEASURED necessary: gsALMLoadControl's distance()
+  // Falling back only when distance() throws or returns a value that is not > 0 / not finite
+  // is not enough (MEASURED): gsALMLoadControl's distance()
   // is |DeltaL| ALONE (gsALMLoadControl.h:84-91, its OWN corrector-constraint metric, by
   // design), which is POSITIVE and FINITE yet can be orders of magnitude smaller than the
   // vector's Euclidean length whenever the load component is small relative to the
   // displacement one -- exactly the pitchfork oracle's tau1L = 3e-3 against a raw vector of
-  // Euclidean length ~2 (ratio 1.5e-3). Passing the literal guard there still normalised a
+  // Euclidean length ~2 (ratio 1.5e-3). Passing that guard there still normalised a
   // UNIT STEP DIRECTION (consumed by gsALMExploration::traceSweep as
   // job.U + s*baseLen*job.tangentU) by 3e-3, inflating the displacement component to ~667 --
-  // MEASURED -- turning a small Euler predictor step into an O(1) state jump instead. The
-  // spec calls distance() "the analogue of pde2path's xinorm", a full-state metric; a metric
+  // MEASURED -- turning a small Euler predictor step into an O(1) state jump instead.
+  // distance() plays the role of pde2path's xinorm, a full-state metric; a metric
   // that measures one near-zero component of an otherwise O(1) vector is not commensurate
   // with it. ratioFloor = 1e-2 stays clear of legitimate WEIGHTED metrics (Crisfield's
   // sqrt(dU.dot(dU)+A0*dL^2), Riks' sqrt(w*|dU|^2+(1-w)*dL^2)), which track the Euclidean
   // norm within an order of magnitude for any non-degenerate A0/w, while catching a metric
   // that measures a near-zero component of an O(1) vector.
+  // Home-made engineering constant: ratioFloor = 1e-2. It rests on the measured case and the
+  // order-of-magnitude argument above; no further calibration or measurement is recorded.
   auto safeDistance = [this](const gsVector<T> & dU, const T dL) -> T
   {
     const T euclid = math::sqrt(dU.squaredNorm() + dL*dL);
@@ -1710,7 +1748,7 @@ gsALMBase<T>::computeBranchTangent(const gsVector<T> & Ustar, const T & Lstar,
   {
     m_note += "J";
     // computeBranchTangent is PUBLIC and must never let a raw int (the in-tree
-    // assembly-failure convention, e.g. throw 2) escape -- see round-1 review fix 3.
+    // assembly-failure convention, e.g. throw 2) escape.
     bool ok = false;
     try { ok = _assembleBranchJacobian(Ustar, Lstar, Kstar); }
     catch (...) { ok = false; }
@@ -1768,8 +1806,8 @@ gsALMBase<T>::computeBranchTangent(const gsVector<T> & Ustar, const T & Lstar,
   //    bracket width) is a larger redesign than this function's current scope; see the
   //    FOLLOW-UP below.
   //
-  //  DECISION: state precisely why the check cannot fail and remove the dead check
-  //  rather than leave a test that only pretends to run. m_SPModeError is seeded to
+  //  DECISION: there is no left-mode freshness check on this path, because such a
+  //  check could not fail. m_SPModeError is seeded to
   //  (T)0: on the SELF-ADJOINT fast path this makes
   //  ModeUnresolved-from-the-left-mode STRUCTURALLY UNREACHABLE, by design, not by
   //  accident -- _computeCriticalModeLeft's self-adjoint branch performs NO
@@ -1805,7 +1843,7 @@ gsALMBase<T>::computeBranchTangent(const gsVector<T> & Ustar, const T & Lstar,
   // propagating that throw. A non-self-adjoint solver therefore falls back to
   // switchBranch()'s nudge here by default; making it resolvable would need
   // _computeCriticalModeLeft's non-self-adjoint path to tolerate a singular tangent,
-  // which it does not today.
+  // which it does not.
   //
   // State/purity contract: save what we are about to touch and restore it exactly,
   // whatever happens (including a throw): m_jacMat, m_V, m_Vleft, m_SPModeError and the
@@ -1882,8 +1920,9 @@ gsALMBase<T>::computeBranchTangent(const gsVector<T> & Ustar, const T & Lstar,
   }
 
   // Biorthogonalise: den = phi1.psi1. swibra.m:57 leaves this unguarded; at a near-double
-  // mode (audit B.7, the shell-wrinkling case) it explodes silently -- guard the COSINE
+  // mode (e.g. shell wrinkling) it explodes silently -- guard the COSINE
   // against BranchTangentTol instead.
+  // Home-made convention: this guard (pde2path has none here).
   T den = phi1.dot(psi1);
   {
     const T scale = phi1.norm() * psi1.norm();
@@ -1898,7 +1937,7 @@ gsALMBase<T>::computeBranchTangent(const gsVector<T> & Ustar, const T & Lstar,
   psi1 /= den;
 
   // ---- 3. Incoming tangent tau0 = (u0d,lam0), normalised to unit Euclidean length. The
-  // result tau1 is invariant under a joint rescaling of tau0 (see the task's self-check),
+  // result tau1 is invariant under a joint rescaling of tau0,
   // so this normalisation only makes the load-share guard below a stateable number. --------
   gsVector<T> u0d  = tangentU0;
   T           lam0 = tangentL0;
@@ -1918,6 +1957,7 @@ gsALMBase<T>::computeBranchTangent(const gsVector<T> & Ustar, const T & Lstar,
   // Load-share guard: lambdadot0 (lam0) divides twice below (phi0 here, al1b in step 8), so
   // a branch point whose incoming tangent carries essentially no load component is a branch
   // point coinciding with a fold -- outside multiplicity-1 swibra's scope.
+  // Home-made convention: this guard; its threshold is BranchTangentTol.
   const gsVector<T> zeroU = gsVector<T>::Zero(u0d.size());
   const T lamShare = safeDistance(zeroU, lam0) / safeDistance(u0d, lam0);
   if (!(lamShare > m_branchTangentTol))
@@ -1938,7 +1978,7 @@ gsALMBase<T>::computeBranchTangent(const gsVector<T> & Ustar, const T & Lstar,
     const gsVector<T> Udel = Ustar + m_branchTangentDel*phi1;
     m_note += "J";
     // Same escape-hatch as the Kstar assembly above: never let a raw int escape this
-    // PUBLIC method (round-1 review fix 3).
+    // PUBLIC method.
     bool ok = false;
     try { ok = _assembleBranchJacobian(Udel, Lstar, Kdel); }
     catch (...) { ok = false; }
@@ -1956,6 +1996,7 @@ gsALMBase<T>::computeBranchTangent(const gsVector<T> & Ustar, const T & Lstar,
   // 100*eps for a genuinely nonlinear problem, silently returning TrivialBranch with the
   // plausible-looking [phi1;0]. Exposure is low (TrivialBranch and Success are routed
   // identically downstream), which is exactly why the outcome name is always logged below.
+  // Home-made engineering constant: the factor 100; no calibration or measurement is recorded.
   const T epsTriv = (T)100 * std::numeric_limits<T>::epsilon();
   if (!(Gud.norm() > epsTriv * KstarNorm))
   {
@@ -1981,8 +2022,8 @@ gsALMBase<T>::computeBranchTangent(const gsVector<T> & Ustar, const T & Lstar,
     gsVector<T> fStar, fDel;
     try { fStar = this->computeForcing(Ustar, Lstar); } // COPY: computeForcing() aliases a
                                                           // single scratch vector
-    catch (...) // widened from catch(int): never let a raw int (or anything else) escape
-                // this PUBLIC method (round-1 review fix 3).
+    catch (...) // never let a raw int (or anything else) escape
+                // this PUBLIC method.
     {
       if (m_verbose) gsInfo<<"computeBranchTangent: AssemblyFailed (forcing at U*).\n";
       return branchTangent::AssemblyFailed;
@@ -2005,6 +2046,10 @@ gsALMBase<T>::computeBranchTangent(const gsVector<T> & Ustar, const T & Lstar,
   // threshold, not exact equality: a1 and b1 carry an O(del) relative FD error, so a
   // cancellation below that is not resolvable, and the default BranchTangentTol = 1e-2 =
   // 10*del keeps the verdict above its own resolution.
+  // Home-made; derivation open: the O(del) relative error of a1 and b1 is stated, not derived
+  // from a cited relation (it rests on the forward-difference error (K_T(U*+del*phi1) -
+  // K_T(U*))/del - DK_T[phi1] = O(del), which no reference used here states). The factor 10 on
+  // top of it is an engineering constant (see BranchTangentTol).
   const T scaleABE = math::abs(a1*al1/lam0) + (T)2*math::abs(b1);
   if (!(math::abs(al1b) > m_branchTangentTol * scaleABE))
   {
@@ -2030,7 +2075,7 @@ gsALMBase<T>::computeBranchTangent(const gsVector<T> & Ustar, const T & Lstar,
 }
 
 // Binds a gsALMBranching<T> helper (stateless: jac callback, forcing callback/constant Force,
-// solver name, its OWN gsOptionList -- see gsALMBranching.h) to this solver's own F9 hook and
+// solver name, its OWN gsOptionList -- see gsALMBranching.h) to this solver's own _assembleBranchJacobian hook and
 // forcing, and runs diagnose() -- see this method's doxygen for the purity contract and the
 // default-hook @warning.
 template <class T>

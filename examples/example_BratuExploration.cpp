@@ -1,6 +1,6 @@
 /** @file example_BratuExploration.cpp
 
-    @brief MV validation driver: Liouville-Bratu-Gelfand fold traced with
+    @brief Validation driver: Liouville-Bratu-Gelfand fold traced with
     gsALMRiks + gsALMExploration.
 
     Validates the gsALMExploration machinery against the published unit-square
@@ -32,23 +32,24 @@
          curvature decays monotonically with window width and the vertex is dragged
          BELOW the traced peak.  See the fold-estimate block for the derivations;
       4. explicitly exercises the three m_forcing mechanisms that receive a FAKE
-         constant Force on this problem (an adversarial-review finding).
+         constant Force on this problem.
 
     == The STATE-DEPENDENT forcing callback on this 2D problem (opt-in) ==
-    Milestone MV recorded a CHARACTERIZED LIMITATION: no direct-factorization ALM
+    CHARACTERIZED LIMITATION: no direct-factorization ALM
     corrector traverses this 256-DoF fold (Riks peaks at lambda = 6.796 with
     minEig(K) = +4.7e-3, i.e. still on the STABLE side, then underflows its arc
     length).  The cause is the DEAD-LOAD contract: the correctors use the frozen
     constant Force = b(0) as -dR/dlambda, whereas the true load derivative here is
     the state-dependent b(U).  gsALMBase::setForcingFunction accepts the
     consistent f(U,lambda) = b(U); it is byte-identical when unset, and
-    --forcingCallback installs it.  Round 5 showed this rounds the fold on
-    the 1D MODIFIED Bratu problem; this driver asks whether that generalises to 2D.
+    --forcingCallback installs it.  This rounds the fold on the 1D MODIFIED Bratu
+    problem (example_ModifiedBratuExploration.cpp); this driver tests whether that
+    generalises to 2D.
 
       * ANTI-FOOTGUN gate (unconditional, hard, aborts on failure).
         gsStructuralAnalysisOps<T>::ALForce_t and ALResidual_t are the SAME C++ type,
         so setForcingFunction(ALResidual) compiles silently and produces garbage.
-        Round 5 caught this with f(c*ones,mu) == exp(c)*Force from partition of unity.
+        The ModifiedBratu driver catches this with f(c*ones,mu) == exp(c)*Force from partition of unity.
         THAT IDENTITY IS NOT AVAILABLE HERE: u = 0 is imposed on the whole boundary,
         so a constant field is not representable in the free DoFs and
         b(c*ones) != exp(c)*b(0).  The substitute used instead is exact for a
@@ -63,11 +64,12 @@
         pass BOOLEAN: PASS iff the callback arm rounds the fold and the dead-load
         control does not; INCONCLUSIVE (soft) if BOTH round; FAIL if neither.
       * Gate (b): the same callback installed on the explorer's solver, so the whole
-        pre-existing check list re-runs under it.  Movement in the singular-point
+        check list re-runs under it.  Movement in the singular-point
         refinement is PREDICTED there, not a defect: with a callback set K_T depends
-        on Lambda, so _extendedSystemIteration's FD block is missing d(K_T V)/dLambda
-        (the documented @warning on setForcingFunction, and exactly why findings
-        M11/M12 are "CONFIRMED but LATENT").  The two gates are kept separate.
+        on Lambda through the load stiffness, so _extendedSystemIteration's FD block is
+        missing d(K_T V)/dLambda (the documented @warning on setForcingFunction; for a
+        dead load dK_T/dLambda = 0, a condition the --forcingCallback switch removes).
+        The two gates are kept separate.
 
     == The problem mapping (the Bratu load lambda*exp(u) is NOT L*Force) ==
       Residual   R(U,lambda) = Klap*U - lambda*b(U),  b(U)_i = integral(exp(u) phi_i)
@@ -98,6 +100,7 @@
 #include <gsStructuralAnalysis/src/gsALMSolvers/gsALMCrisfield.h>
 #include <gsStructuralAnalysis/src/gsALMSolvers/gsALMConsistentCrisfield.h>
 #include <gsStructuralAnalysis/src/gsALMSolvers/gsALMExploration.h>
+#include <gsStructuralAnalysis/src/gsALMSolvers/gsALMExplorationAdapter.h>
 #include <gsStructuralAnalysis/src/gsALMSolvers/gsALMLandscape.h>
 
 using namespace gismo;
@@ -109,7 +112,7 @@ int main(int argc, char *argv[])
     index_t numElevate = 1;     // degree 1 + 1 = degree 2
     real_t  dLb        = 0.1;   // arc length in (U,lambda) space.
                                 // On the DEAD-LOAD default path no ALM method traverses
-                                // this fold (probe matrix in the report), so the default
+                                // this fold, so the default
                                 // is Riks/dLb=0.1 -- the configuration with the best fold
                                 // approach there (lambda_max = 6.796).  It also keeps the
                                 // driver fast enough to run with no arguments.  With the
@@ -138,10 +141,10 @@ int main(int argc, char *argv[])
                                 // parabolic neighbourhood, so raising -M cannot
                                 // widen the parabola window past that radius.
     bool    plot       = false;
-    // Verbose exploration output is ON by default (unchanged shipped behaviour; ctest runs
-    // these drivers with NO arguments). gsCmdLine::addSwitch XORs the bound variable
-    // (gsCmdLine.cpp:296-298), so a switch variable must start false -- binding the
-    // already-true `verbose` to --verbose is what used to make the flag SILENCE the driver.
+    // Verbose exploration output is ON by default (ctest runs these drivers with NO
+    // arguments). gsCmdLine::addSwitch XORs the bound variable,
+    // so a switch variable must start false -- binding the already-true `verbose` to
+    // --verbose would make the flag SILENCE the driver.
     bool    verbose    = true;   // resolved from the two switches below, after getValues
     bool    verboseFlag = false; // --verbose : explicit ON (wins over --quiet)
     bool    quietFlag   = false; // --quiet   : turn the default verbose output OFF
@@ -150,13 +153,10 @@ int main(int argc, char *argv[])
     // gate below (a fixed budget is a defect -- the steps needed to REACH the fold scale
     // as 1/dLb, so a constant silently stops both arms on the STABLE BRANCH at fine -L and
     // the gate then reports a physics verdict on a run that measured nothing). The flag
-    // itself mirrors example_ModifiedBratuExploration.cpp's --gateSteps, which this driver
-    // lacked.
+    // itself mirrors example_ModifiedBratuExploration.cpp's --gateSteps.
     index_t gateStepsOpt = -1;
-    // Diagnostic addition for measuring SingularPointComposite's never-converged
-    // behaviour. Defaults
-    // false (gsCmdLine::addSwitch XORs the bound bool, gsCmdLine.cpp:296-298), so a bare
-    // run is unchanged.
+    // Diagnostic switch for measuring SingularPointComposite's never-converged
+    // behaviour. Defaults false (gsCmdLine::addSwitch XORs the bound bool).
     bool    solverVerbose = false; // print gsALMBase's per-iteration extended-solve residual table (Verbose)
 
     gsCmdLine cmd("MV validation: Bratu-Gelfand fold with an ALM solver + gsALMExploration.");
@@ -186,7 +186,7 @@ int main(int argc, char *argv[])
                                      "(sets the Verbose option; diagnostic switch)", solverVerbose);
     try { cmd.getValues(argc,argv); } catch (int rv) { return rv; }
 
-    // --verbose wins over --quiet; neither flag => the shipped default (verbose ON).
+    // --verbose wins over --quiet; neither flag => verbose ON.
     verbose = verboseFlag || !quietFlag;
 
     // fitPoints < 1 would leave the fold-estimate window EMPTY (the selection loop
@@ -210,8 +210,8 @@ int main(int argc, char *argv[])
         if (!ok) allOk = false;
     };
     // Soft check: reported as a FINDING but does NOT flip the process exit code.
-    // Used for the extended singular-point sharpening, which the task explicitly
-    // grants an honest-failure path (it does not converge on this problem).
+    // Used for the extended singular-point sharpening, where non-convergence is a
+    // documented outcome (it does not converge on this problem).
     auto softReport = [](bool ok, const std::string & msg)
     {
         gsInfo << (ok ? "[ OK ] " : "[FIND] ") << msg
@@ -310,7 +310,7 @@ int main(int argc, char *argv[])
         return true;
     };
 
-    // Task-33 CONSISTENT load derivative  f(U,lambda) = -dR/dlambda = b(U).
+    // CONSISTENT load derivative  f(U,lambda) = -dR/dlambda = b(U).
     // b(U) is the very vector ALResidual already assembles, so this reuses that single
     // expression rather than opening a second code path for b.  It is deliberately
     // lambda-INDEPENDENT: R is affine in lambda.  Deliberately UNCLAMPED, exactly like
@@ -397,7 +397,7 @@ int main(int argc, char *argv[])
     // It is placed AFTER the FD gate on purpose: the oracle is built from ALResidual, so
     // it is only meaningful relative to a residual that has already been verified.
     //
-    // ORACLE.  Round 5's exp(c)*Force identity is NOT available here (u = 0 on the whole
+    // ORACLE.  The ModifiedBratu driver's exp(c)*Force identity is NOT available here (u = 0 on the whole
     // boundary => a constant field is not representable in the free DoFs). Instead use:
     // R is AFFINE in lambda, R(U,lambda) = Klap*U - lambda*b(U), so for EVERY U and EVERY
     // lambda,   -dR/dlambda == R(U,0) - R(U,1) == b(U)   exactly (Klap*U cancels).
@@ -501,8 +501,7 @@ int main(int argc, char *argv[])
     // heuristic: a direct gsALMRiks stepping loop from rest (U = 0, lambda = 0), run
     // TWICE with EVERYTHING identical except the single statement
     // riks.setForcingFunction(ALForcing). The solver options deliberately mirror the
-    // explorer's solver below (SimplicialLDLT + determinant), because MV's limitation
-    // was recorded under THAT configuration: changing the linear solver as well would
+    // explorer's solver below (SimplicialLDLT + determinant); changing the linear solver as well would
     // move two things at once and destroy the attribution the gate exists to establish.
     // The callback-off run is the causal control; without it a "pass" would only say
     // that this driver configuration rounds folds, not that the callback made it do so.
@@ -532,12 +531,7 @@ int main(int argc, char *argv[])
         //       amount ||U|| grows along the stable branch. The excess
         //           excess = idxMax - lambda_ref/dLb
         //       is therefore (s_apex - lambda_ref)/dLb: it GROWS LIKE 1/dLb and no additive
-        //       constant can cover it. An earlier version wrote "+ 4", which is that quantity fitted
-        //       at its finest measured rung (dLb = 0.0175) with zero slack; the measured
-        //       consequence was that at -L 0.002 both arms consumed the entire budget while
-        //       still CLIMBING and the gate printed
-        //       "FAILED (the consistent forcing does NOT round the fold)" about a run that
-        //       never reached the fold -- the exact defect the budget exists to remove.
+        //       constant can cover it.
         //       MEASURED ladder (--forcingCallback, OMP_NUM_THREADS=1, ON arm;
         //       idxMax = accepted-1-postFold, every rung breaking on postFoldCap):
         //         dLb      0.1     0.05    0.025   0.0125  0.00625  0.004   0.002   0.001
@@ -545,14 +539,11 @@ int main(int argc, char *argv[])
         //         lam/dLb  68.08   136.16  272.32  544.65  1089.30  1702.03 3404.06 6808.12
         //         excess   -0.08   +0.84   +2.68   +5.35   +12.70   +19.97  +40.94  +82.88
         //         exc*dLb  -0.008  0.042   0.067   0.067   0.079    0.080   0.082   0.083
-        //       (the two finest rungs were run with --gateSteps 4000 / 8000, since the
-        //       shipped auto budget could not reach the apex there -- that IS the defect.)
         //       excess*dLb converges to (s_apex - lambda_ref) ~ 0.083 from below (a coarse
         //       polyline under-measures arc length), so the RATIO
         //         excess / (lambda_ref/dLb) = (s_apex-lambda_ref)/lambda_ref
         //                                   ~ 0.083/6.808 = 1.22 %
-        //       is dLb-INVARIANT and is what a factor must cover. (The earlier 0.07 was
-        //       measured only down to dLb = 0.0175 and understates the limit; a factor
+        //       is dLb-INVARIANT and is what a factor must cover. (A factor
         //       1.01 -- one that does NOT exceed the measured 1.22 % -- only moves the
         //       crossover from dLb ~ 3e-3 to ~8e-4, it does not remove it.)
         //       apexFactor = 1.05 keeps ~4x slack over the measured 1.22 % because (a) the
@@ -568,18 +559,15 @@ int main(int argc, char *argv[])
         //       HALVED in this loop and is never restored, and the loop breaks at
         //       lenFloor, so the TOTAL number of failed attempts over the whole run is at
         //       most ceil(log2(dLb/lenFloor)) -- 24 at the default.
-        // 400 is retained as a FLOOR: it is the historical value and at the default it is
-        // never binding (MEASURED: the ON arm stops at 84 accepted via postFoldCap and the
-        // OFF arm at 70 with an arc-length underflow), so the default path cannot move.
+        // 400 is a FLOOR: at the default it is never binding (MEASURED: the ON arm stops
+        // at 84 accepted via postFoldCap and the OFF arm at 70 with an arc-length underflow).
         // -N is deliberately NOT wired in: it is the EXPLORER's point budget and gate (a)
         // is corrector-only -- conflating the two would destroy the isolation the gate
-        // exists to preserve (verified: -L 0.0125 -N 800 reproduces gate (a)
-        // unchanged).
+        // exists to preserve.
         //
         // OVERFLOW / DEGENERATE dLb. dLb is user-supplied: at -L 0 the two
         // quotients are +-inf and at -L 1e-10 the apex term is 7e10, so casting either to
-        // a 32-bit index_t is UNDEFINED BEHAVIOUR -- MEASURED before this fix, -L 1e-10
-        // printed "auto: ... = max(400, -2147483635)". The whole budget is therefore
+        // a 32-bit index_t is UNDEFINED BEHAVIOUR. The whole budget is therefore
         // formed in real_t and clamped BEFORE any cast. The clamp is a RUNTIME policy and
         // is labelled as one rather than dressed up as physics. Its throughput input is
         // MEASURED end to end and on ONE convention -- whole-driver wall clock, both arms
@@ -633,13 +621,13 @@ int main(int argc, char *argv[])
         // gsALMBase::setForcingFunction documents that Riks then degenerates to a linear
         // fixed-point iteration DIVERGING when  phi*u*kappa*(kappa-2) > 1-phi,  with
         // u = ||K_T^{-1} f||^2. That criterion contains NO arc length, so step-size
-        // reduction can never repair it -- which is precisely the arc-length underflow
-        // MV observed. Two kappas are reported because b(U) is NOT a scalar multiple of
-        // Force on this problem (it is on round 5's constant states, where the two
+        // reduction can never repair it -- which is precisely the arc-length underflow.
+        // Two kappas are reported because b(U) is NOT a scalar multiple of
+        // Force on this problem (it is on the ModifiedBratu driver's constant states, where the two
         // coincide): kappa_eff is the least-squares scalar with b(U) ~ kappa*Force, i.e.
         // <Force,b(U)>/<Force,Force>, and is the quantity the theory's kappa stands for;
-        // kappa_max = e^{||u||_inf} is its pointwise upper bound and is reported because
-        // the spec asks for it. The criterion is evaluated with kappa_eff.
+        // kappa_max = e^{||u||_inf} is its pointwise upper bound and is reported alongside.
+        // The criterion is evaluated with kappa_eff.
         gsInfo << "\n[gate a] dead-load divergence criterion along the stable branch "
                   "(phi = 1/numDof = " << phi << "):\n"
                << "      lambda   ||u||_inf   kappa_max   kappa_eff   u=||Kt^-1 f||^2"
@@ -740,7 +728,7 @@ int main(int argc, char *argv[])
                         // A failed step leaves (m_U,m_L,m_Uprev,m_Lprev,arc length) untouched
                         // (iterationFinish() is only reached on convergence), so replaying it
                         // with Verbose ON reproduces it EXACTLY and prints the per-iteration
-                        // Riks table -- the residual history the honest-BLOCKED clause wants.
+                        // Riks table.
                         firstFailShown = true;
                         gsInfo << "  [" << tag << "] FIRST non-converged step from lambda = "
                                << std::setprecision(10) << Lold << ", ||u||_inf = "
@@ -868,18 +856,17 @@ int main(int argc, char *argv[])
         // and would satisfy any bound loose enough to admit a stepped-over apex. Clause
         // (ii) discriminates.
         //
-        // THE BOUND SCALES AS dLb^2; THE CONSTANT 0.03 DID NOT. 0.03 is that bound
+        // THE BOUND SCALES AS dLb^2. The floor 0.03 is that bound
         // evaluated at the DEFAULT dLb = 0.1 (0.0245, plus slack_disc = 1e-3 for
-        // |lambda*_h - lambda_ref|, rounded up) -- i.e. it froze the default step size into
-        // the gate. Frozen, it turns a CORRECT physics result into a printed lie as soon as
-        // the sampling luck runs out at a coarser step. MEASURED on this driver, all with
+        // |lambda*_h - lambda_ref|, rounded up); a constant tolerance alone would print a
+        // wrong verdict once the sampling luck runs out at a coarser step. MEASURED on this driver, all with
         // --forcingCallback and OMP_NUM_THREADS=1:
         //     -L 0.17 : ON dev 0.04632, post-fold pts 15, min arc length 0.17 (never
         //               halved), no stall, worst ||R|| = 3.9e-15
         //     -L 0.25 : ON dev 0.08833, post-fold pts 15, min arc length 0.25 (never
         //               halved), no stall, worst ||R|| = 4.2e-15
         // In BOTH the callback arm demonstrably ROUNDS the fold and the dead-load control
-        // does not (0 post-fold points), yet clause (i) alone made the gate print
+        // does not (0 post-fold points); a constant 0.03 in clause (i) would print
         // "FAILED (the consistent forcing does NOT round the fold)".
         // Both deviations sit UNDER the derived bound (0.0708 and 0.1531 respectively), as
         // the derivation requires. The REALIZED undershoot is a sample in
@@ -887,8 +874,7 @@ int main(int argc, char *argv[])
         // apex and is NOT monotone in dLb (measured ON dev: 0.01716 at -L 0.11, 2.395e-4 at
         // 0.13, 0.04632 at 0.17, 0.001804 at 0.2, 0.08833 at 0.25) -- which is exactly why
         // only the BOUND, never a fitted value, can serve as the threshold.
-        // The 0.03 floor is retained: it keeps the default and every finer step bit-identical
-        // and it is where slack_disc's 1e-3 lives. slack_disc is NOT added to the scaled
+        // The 0.03 floor is where slack_disc's 1e-3 lives. slack_disc is NOT added to the scaled
         // term -- at the crossover (dLb ~ 0.111) the undershoot term is 29x larger, so the
         // mesh slack is immaterial there and hoisting the symbol out of the (T1) block
         // below would buy nothing.
@@ -899,24 +885,23 @@ int main(int argc, char *argv[])
         // and the dead-load arm has 0 post-fold points at every dLb measured.
         //
         // ===================== THE ANCHOR IS DISCRETE, NOT CONTINUUM ============
-        // The tolerance above scales with dLb, but previously the QUANTITY it was applied
-        // to did not scale with the MESH: clause (i) tested |lambda_max - lambda_ref| with
-        // lambda_ref = 6.808124423 the fold of the CONTINUOUS Bratu-Gelfand problem, while
-        // lambda_max is the fold of the DISCRETE problem on the current basis. The two are
-        // different quantities that only converge as -r -> inf, so on a coarse mesh clause
-        // (i) failed even when the apex was demonstrably traversed. MEASURED (this driver,
+        // The tolerance above scales with dLb, so the QUANTITY it is applied
+        // to must scale with the MESH: testing |lambda_max - lambda_ref| (lambda_ref =
+        // 6.808124423 the fold of the CONTINUOUS Bratu-Gelfand problem, lambda_max the
+        // fold of the DISCRETE problem on the current basis) would fail on a coarse mesh
+        // even when the apex was demonstrably traversed. The two are
+        // different quantities that only converge as -r -> inf. MEASURED (this driver,
         // --forcingCallback, OMP_NUM_THREADS=1, ON arm, 15 post-fold points and no
         // truncation in every row -- i.e. clause (ii), THE discriminating clause, passing):
         //     -r 1            (degree 2,  4 elem,  4 dof) : lambda_max 6.920945, dev 0.1128
         //     -r 1 -e 0       (degree 1,  4 elem,  1 dof) : lambda_max 7.997719, dev 1.1896
         //     -r 2 -e 0       (degree 1, 16 elem,  9 dof) : lambda_max 7.147784, dev 0.3397
         //     -r 3 -e 0       (degree 1, 64 elem, 49 dof) : lambda_max 6.881030, dev 0.0729
-        // All four printed "FAILED (the consistent forcing does NOT round the fold)" -- a
-        // physics claim contradicted two lines above by clause (ii). This is the -r-class
-        // twin of the dLb-class threshold defects already removed. Note -L-only probing
+        // Against lambda_ref, clause (i) fails on all four, a physics claim that clause
+        // (ii) contradicts. Note -L-only probing
         // CANNOT reach it: foldTol is pinned at its 0.03 floor for every dLb <~ 0.111.
         //
-        // THE REPLACEMENT ANCHOR, and why it needs no new constant. Both arms discretise the
+        // THE ANCHOR, and why it needs no new constant. Both arms discretise the
         // SAME mesh, so they share one discrete fold lambda*_h, and
         //   (T-a) every ACCEPTED point is an equilibrium of the discrete problem (the step is
         //         only accepted on gsStatus::Success, and the residual re-evaluated at it is
@@ -934,12 +919,12 @@ int main(int argc, char *argv[])
         //   * NO MANUFACTURED ATTRIBUTION: if the dead-load arm genuinely rounds the fold
         //     (clause (ii) >= 5) then it traversed too, so |off.Lmax - lambda_disc| <= B <=
         //     foldTol and offClause1 stays true -- the INCONCLUSIVE outcome is preserved.
-        //     This argument REPLACES the "widening can only ADD to roundedOff" paragraph
-        //     above for clause (i): that paragraph covers a loosened TOLERANCE, and moving
+        //     The "widening can only ADD to roundedOff" argument above covers a loosened
+        //     TOLERANCE; for the ANCHOR this argument applies: moving
         //     the ANCHOR is not a loosening (it can tighten the OFF clause -- MEASURED at
         //     -r 1: OFF dev vs lambda_ref 0.0583, vs lambda_disc 0.0545).
         //   * DELIBERATE, STATED CONSEQUENCE: for whichever arm ATTAINS the anchor, clause
-        //     (i) is identically 0 <= foldTol. Clause (i)'s verdict role is therefore now
+        //     (i) is identically 0 <= foldTol. Clause (i)'s verdict role is therefore
         //     confined to roundedOff (i.e. to guarding INCONCLUSIVE), with clause (ii) doing
         //     all of the discrimination -- which is exactly what the paragraph above already
         //     declares clause (i) to be for. It is NOT vacuous in general: at -r 3 the OFF
@@ -948,16 +933,13 @@ int main(int argc, char *argv[])
         //   * The nAccepted > 0 conjunct is not decoration: Lmax is seeded at -1e30, so with
         //     BOTH arms empty the difference would be 0 and clause (i) would read "yes" on
         //     two traces that measured nothing.
-        // |lambda_max - lambda_ref| remains PRINTED, relabelled as what it is -- the mesh
-        // DISCRETISATION diagnostic -- so the audit trail for the mesh error is not lost.
-        // OUT OF SCOPE, flagged not folded in: (1) the 0.03 floor was built as 0.0245 +
+        // |lambda_max - lambda_ref| is PRINTED as the mesh DISCRETISATION diagnostic.
+        // Caveats: (1) the 0.03 floor was built as 0.0245 +
         // slack_disc, and with a discrete anchor slack_disc's |lambda*_h - lambda_ref| job
-        // here is gone; the floor is retained UNCHANGED because it is a pure widening and
-        // keeps the default and every finer rung on their existing verdicts. (2) k_fold = 9.8
-        // was itself measured at the DEFAULT mesh; under the new anchor it only has to cover
+        // here is gone; the floor is kept because it is a pure widening. (2) k_fold = 9.8
+        // was itself measured at the DEFAULT mesh; under the discrete anchor it only has to cover
         // the sampling undershoot, and no traversing arm measured here exceeds 0.0245 against
-        // the anchor -- but its own -r dependence is UNVERIFIED. Both belong with the
-        // slack_disc -r-dependence item recorded in 47-r6-threshold-tables.md.
+        // the anchor -- but its own -r dependence is UNVERIFIED.
         const real_t k_fold  = 9.8;                                    // fold curvature, see above
         const real_t foldTol = math::max( (real_t)0.03, k_fold*(dLb/2)*(dLb/2) );
         const real_t lambda_disc = math::max(on.Lmax, off.Lmax);       // discrete anchor, see above
@@ -992,24 +974,21 @@ int main(int argc, char *argv[])
         // THREE-WAY outcome, encoded in the BOOLEAN handed to the reporter -- not merely in
         // the message string. PASS requires the callback arm to round the fold AND the
         // dead-load control NOT to: if BOTH round, the outcome is not attributable to the
-        // callback (it would mean MV's limitation was step-size or option dependent rather
+        // callback (it would mean the dead-load failure was step-size or option dependent rather
         // than fundamental) and must never be printed as [ OK ].
         const bool gatePass = roundedOn && !roundedOff;
         const bool gateInconclusive = roundedOn && roundedOff;
         // FOURTH outcome: the ON arm ran out of
         // ATTEMPTS while still tracing AND never got its >= 5 post-fold points. Only then
         // did clause (ii) measure nothing, so only then would "the forcing does NOT round
-        // the fold" be a physics claim about a run that never reached the fold -- the anchor
-        // defect, measured live at -L 0.002 before this fix.
+        // the fold" be a physics claim about a run that never reached the fold.
         // The guard keys on the DISCRIMINATING clause (ii) -- !onClause2 -- and NOT on
-        // !roundedOn. Keying on !roundedOn was WRONG: budgetExhausted is derived as
+        // !roundedOn. Keying on !roundedOn would be wrong: budgetExhausted is derived as
         // !(underflow || stalled || postFoldCap), so budgetExhausted IMPLIES onClause3, and
         // "budgetExhausted && !roundedOn" therefore reduces to
         // "budgetExhausted && !(onClause1 && onClause2)" -- it also fired on a clause-(i)
-        // failure, i.e. on runs that HAD reached and passed the apex. MEASURED:
-        // --forcingCallback -r 1 -e 0 -L 0.1 --gateSteps 26 printed
-        // "NOT MEASURED (... the fold was never reached ...)" two lines under its own
-        // "clause (ii) ... ON = 7 (yes)". clause (i) is a mesh-discretisation test
+        // failure, i.e. on runs that HAD reached and passed the apex. Clause (i) is a
+        // mesh-discretisation test
         // (|lambda_max - lambda_ref| with lambda_ref ANALYTIC and lambda_max DISCRETE), so
         // it fails on coarse meshes independently of whether the fold was traversed; that
         // is a real, if mis-attributed, verdict and must not be softened away.
@@ -1023,17 +1002,16 @@ int main(int argc, char *argv[])
         // ---- Is the CONTRAST earned? --------
         // "PASSED (fold rounding is attributable to the callback)" is a CONTRASTIVE claim:
         // ON rounded the fold AND OFF did not. The ON half is a measurement (clause (ii),
-        // >= 5 post-fold points). The OFF half rested on !roundedOff alone, which is also
+        // >= 5 post-fold points). The OFF half rests on !roundedOff alone, which is also
         // true when the OFF arm never terminated on any of its OWN conditions and was simply
         // cut off by the shared attempt budget -- i.e. when nothing about the OFF arm was
-        // established. MEASURED at --forcingCallback -L 0.0125: the gate printed the
-        // unqualified PASSED while the OFF line printed "ATTEMPT BUDGET EXHAUSTED (still
-        // running)" with min arc length 2.44141e-05 (dLb/512, so it was grinding, not idle).
-        // That min arc length is a strong ARGUMENT that it would never have rounded the fold
-        // -- the dead-load divergence criterion printed above says why -- but the code stated
-        // it as though measured.
-        // The fix QUALIFIES the verdict; it does not add a fourth outcome and it does not
-        // route to softReport. Routing would demote rungs that are green today (-L 0.0125,
+        // established. MEASURED at --forcingCallback -L 0.0125: the OFF line reads
+        // "ATTEMPT BUDGET EXHAUSTED (still running)" with min arc length 2.44141e-05
+        // (dLb/512, so it is grinding, not idle). That is a strong ARGUMENT, not a
+        // measurement, that it would never round the fold -- the dead-load divergence
+        // criterion printed above says why.
+        // The verdict is QUALIFIED rather than given a fourth outcome, and is not routed to
+        // softReport, which would demote rungs that are green today (-L 0.0125,
         // -L 0.002, -r 2, -r 3 all have a truncated OFF arm) on a defect that is about the
         // WORDING of a claim, not about the ON measurement, which is untouched.
         // WORDING NOTE (a related trap, one flag over): budgetExhausted is derived as
@@ -1065,17 +1043,16 @@ int main(int argc, char *argv[])
         gsInfo << "  GATE (a) VERDICT: " << verdict << "\n";
         gsInfo << "  (gate a: " << gateClock.stop() << " s)\n";
         gsInfo << std::setprecision(6);
-        // WHICH FOLD DID IT ROUND? (60-N1). Every clause of this gate is MESH-LOCAL:
+        // WHICH FOLD DID IT ROUND? Every clause of this gate is MESH-LOCAL:
         // the anchor lambda_disc is max(on.Lmax,off.Lmax), i.e. this discretisation's
         // own fold, and no clause tests any relation to lambda_ref at
         // all. Naming the CONTINUUM "Gelfand fold" in the verdict therefore asserts
-        // something the gate does not measure -- MEASURED at --forcingCallback -r 1
-        // -e 0 (Number of free DoFs: 1), where the run printed "[ OK ] ... ROUNDS the
-        // Gelfand fold -- VERDICT: PASSED" one line under its own diagnostic
-        // "|lambda_max - 6.808124423| = ON 1.19", a 17.5% mesh error.
-        // The remedy: qualify the STRING from a diagnostic that is
-        // ALREADY computed (the |lambda_max - lambda_ref| printed above) and leave the
-        // boolean, the clauses and the exit code untouched. foldTol is the same
+        // something the gate does not measure: at --forcingCallback -r 1
+        // -e 0 (Number of free DoFs: 1),
+        // |lambda_max - 6.808124423| = ON 1.19, a 17.5% mesh error.
+        // The verdict STRING is qualified from a diagnostic that is
+        // already computed (the |lambda_max - lambda_ref| printed above); the
+        // boolean, the clauses and the exit code are unaffected. foldTol is the same
         // tolerance clause (i) uses against lambda_disc, so the qualifier appears
         // exactly when the mesh fold is further from the continuum one than the gate's
         // own resolution -- no new constant.
@@ -1117,8 +1094,8 @@ int main(int argc, char *argv[])
     solver->options().setReal  ("Tol",1e-8);
     // TolF is the corrector's RELATIVE force tolerance: gsALMBase::computeResidualNorms
     // sets m_residueF = ||R|| / ||(L+dL)*f|| and _testConvergence accepts on
-    // m_residueF < TolF. "Tol" does NOT feed it -- it sets m_tolerance only -- so until now
-    // this driver ran the ENTIRE explorer, and gate (a) above, at the LIBRARY DEFAULT
+    // m_residueF < TolF. "Tol" does NOT feed it -- it sets m_tolerance only -- left unset, the
+    // ENTIRE explorer, and gate (a) above, would run at the LIBRARY DEFAULT
     // TolF = 1e-3. Mechanism (iii) at the bottom of this file then asserts
     // ||R|| <= 1e-6*max(1, |L| ||Force||) at every stored point, and here |L| ||Force|| < 1
     // at every stored point (MEASURED: the printed worst ratio 1.6629e-3 on the default
@@ -1128,27 +1105,22 @@ int main(int argc, char *argv[])
     // survive. Asking a solver for 1e-3 and then asserting 1e-6 is an internally
     // inconsistent configuration; the check would rest on how far past its tolerance
     // Newton happens to overshoot rather than on anything configured.
-    // This is the exact defect example_ModifiedBratuExploration.cpp names and repairs in
-    // the comment block above its own solver->options().setReal("TolF",1e-7) -- the same
-    // value is used here, for the same reason.
-    // CONTROL RUN, MEASURED (OMP_NUM_THREADS=1), because this one DOES move a number:
-    // against TolF = 1e-3 the landscape CSV is unchanged at -m 0 (default) and -m 1, while
+    // example_ModifiedBratuExploration.cpp sets the same value, for the same reason.
+    // MEASURED (OMP_NUM_THREADS=1), TolF = 1e-7 against 1e-3:
+    // the landscape CSV is unchanged at -m 0 (default) and -m 1, while
     // -m 2 (ConsistentCrisfield) moves TWO of its 120 rows by ONE unit in the SIXTH
     // significant figure of lambda (5.48635 -> 5.48634 and 6.02545 -> 6.02546); every
     // integer column, every normU, the curve structure and lambda_max are identical. What
-    // moves with it is the quantity the change is about: the worst mechanism-(iii) residual
-    // ratio falls from 4.273e-2 to 3.391e-2 at -m 2 and from 4.093e-2 to 3.015e-2 at -m 1
-    // (the -m 1 improvement is below the CSV's ~6-figure print resolution, which is why its
-    // md5 does not move -- an unchanged md5 is NOT evidence of an unchanged trace here).
-    // Nothing is re-tuned: the corrector now simply converges to the tolerance this driver
-    // asserts, instead of relying on Newton overshoot to get there.
+    // moves with it is the worst mechanism-(iii) residual
+    // ratio, which falls from 4.273e-2 to 3.391e-2 at -m 2 and from 4.093e-2 to 3.015e-2 at -m 1.
+    // The corrector converges to the tolerance this driver
+    // asserts instead of relying on Newton overshoot.
     solver->options().setReal  ("TolF",1e-7);
     solver->options().setInt   ("MaxIter",30);
     solver->options().setReal  ("SingularPointComputeTolE",1e-8);
     solver->options().setReal  ("SingularPointComputeTolB",1e-4); // bisection ON
-    // No-regression control: this driver has NO --sptesttol flag, so the library default
-    // for SingularPointTestTol governs it directly, making it a no-regression control for
-    // that default.
+    // This driver has NO --sptesttol flag, so the library default
+    // for SingularPointTestTol governs it directly.
     solver->options().setReal  ("Perturbation",10);               // unused at a fold
     if (method==1)  // Crisfield-specific constraint options (cf. example_ShearExploration)
     {
@@ -1165,12 +1137,8 @@ int main(int argc, char *argv[])
     solver->options().setSwitch("Verbose",solverVerbose);
     solver->applyOptions();
     // GATE (b): install the CONSISTENT load derivative on the EXPLORER's solver, so the
-    // whole pre-existing check list re-runs under it. Movement in the singular-point
-    // refinement below is PREDICTED, not a defect: with a callback set K_T depends on
-    // Lambda through the load stiffness, so _extendedSystemIteration's FD block is
-    // missing d(K_T V)/dLambda (the documented @warning on setForcingFunction, and
-    // exactly why findings M11/M12 are "CONFIRMED but LATENT" -- latent BECAUSE
-    // dK_T/dLambda = 0 for a dead load, a condition this switch removes). Gate (b) is a
+    // whole check list re-runs under it. Movement in the singular-point refinement below
+    // is predicted, not a defect: see "Gate (b)" in the file header. Gate (b) is a
     // CHARACTERIZATION, kept strictly separate from gate (a) above: a messy (b) must not
     // contaminate a clean (a).
     if (useForcingCallback)
@@ -1184,7 +1152,8 @@ int main(int argc, char *argv[])
     std::string dirname = "BratuExplorationResults";
     gsFileManager::mkdir(dirname);
 
-    gsALMExploration<real_t> expl(solver);
+    gsALMExplorationAdapter<real_t> access(solver);
+    gsALMExploration<real_t> expl(&access);
     expl.options().setInt   ("MaxCurves",4);          // expect 1
     expl.options().setInt   ("MaxPointsPerCurve",maxPoints);
     expl.options().setReal  ("Length",dLb);
@@ -1215,7 +1184,7 @@ int main(int argc, char *argv[])
 
     const gsALMLandscape<real_t>::Curve & curve = ls.curve(0);
     const std::vector<gsALMLandscape<real_t>::Point> & pts = curve.points;
-    // 40 is the historical requirement and was calibrated at the DEFAULT (-L 0.1, -N 120),
+    // 40 is the requirement calibrated at the DEFAULT (-L 0.1, -N 120),
     // where a healthy trace stalls at the fold with 69 stored points. As a FIXED number it
     // is compared against a count that scales as 1/dLb and is capped by -N, so it is
     //   (a) structurally IMPOSSIBLE whenever -N < 40 -- MaxPointsPerCurve caps pts.size(),
@@ -1224,10 +1193,10 @@ int main(int argc, char *argv[])
     //       stored curve has 120 points (= the -N cap) but only the first 35 are the
     //       monotone stable-branch march (lambda peaks at index 34); the padding is the
     //       documented gsALMRiks corrector-reversal re-walking the branch.
-    //       Strip that defect and the count is 35 -- the check would then FAIL a CORRECT
-    //       trace, i.e. it currently passes for the wrong reason.
+    //       Without that defect the count is 35, so a fixed 40 would FAIL a CORRECT
+    //       trace.
     // Requirement instead: as many points as THIS configuration can produce before the
-    // trace stalls at the fold, and never MORE than the historical 40. On the stable branch
+    // trace stalls at the fold, and never MORE than 40. On the stable branch
     // lambda advances by ~dLb per accepted point (MEASURED: lambda_max/(k*dLb) = 1.0000 to
     // 5 s.f. across dLb in [0.00625,0.1]) and the trace stalls at
     // lambda_max <= lambda_ref by (T1) below, so floor(lambda_ref/dLb) bounds the length of
@@ -1235,12 +1204,12 @@ int main(int argc, char *argv[])
     // (lambda_ref - lambda_max)/dLb < 1; with the measured lambda_max ~ 6.796 that means
     // dLb > 0.0118, while the term only ever BINDS at dLb > 0.17 -- an order inside the
     // condition. MEASURED monotone-prefix length vs requirement: -L 0.15  87 >= 45,
-    // -L 0.2  35 >= 34, -L 0.25  52 >= 27. At the default the requirement is unchanged
+    // -L 0.2  35 >= 34, -L 0.25  52 >= 27. At the default the requirement is
     // (min(40, 120, 68) = 40 against 69 stored points).
     // The outer max(1,.) is a FLOOR so the check can never become unfailable: at dLb >
     // lambda_ref (e.g. -L 10) the scaled term is 0 and "pts.size() >= 0" would be trivially
-    // true -- where the frozen 40 wrongly FAILED such a run, an unfloored scaling would
-    // wrongly be unable to fail it. 1 is not a tolerance, it is the smallest count for which
+    // true -- a fixed 40 would wrongly FAIL such a run, and an unfloored scaling would
+    // be unable to fail it. 1 is not a tolerance, it is the smallest count for which
     // a count check still has content (an empty curve fails it).
     const index_t minPts = math::max( (index_t)1,
                            math::min( (index_t)40,
@@ -1255,7 +1224,7 @@ int main(int argc, char *argv[])
     report(!pts.empty() && pts.front().L > 0.0,
            "first step from rest converged with lambda > 0 (mechanism i)");
 
-    // Peak traced lambda (used by criterion-5's post-fold check and by lambda*_fit).
+    // Peak traced lambda (used by the post-fold check and by lambda*_fit).
     index_t kmax = 0; real_t Lmax = pts.front().L;
     for (size_t p = 1; p < pts.size(); ++p)
         if (pts[p].L > Lmax) { Lmax = pts[p].L; kmax = (index_t)p; }
@@ -1263,7 +1232,7 @@ int main(int argc, char *argv[])
            << " / " << pts.size() << "\n";
 
     // PHYSICAL stability oracle: smallest eigenvalue of the symmetric tangent K
-    // (>0 => stable, <0 => genuinely unstable). This is the ROUND-2/3 traversal
+    // (>0 => stable, <0 => genuinely unstable). This is the traversal
     // test -- independent of the trace's noisy determinant sign.
     auto minEigK = [&](index_t p) -> real_t
     {
@@ -1291,7 +1260,7 @@ int main(int argc, char *argv[])
     report(ls.connectivity().empty(),
            "no child (branch) curves (necessary for a limit point; classification is a finding below)");
 
-    // (Criterion 5) LITERAL stored stability flip. flipIdx = pre-crossing point
+    // LITERAL stored stability flip. flipIdx = pre-crossing point
     // (last stored +1) = seed for the lambda*_ext recipe.
     index_t nStoredFlip = 0, flipIdx = -1, firstUnstable = -1;
     {
@@ -1329,11 +1298,11 @@ int main(int argc, char *argv[])
     gsInfo << "post-fold unstable points (stab=-1, L<Lmax): " << nPostFold
            << " (min unstable L = " << LminUnstable << ")\n";
 
-    // Decision tree (round 3): the crossing-dependent checks are HARD only when the
+    // Decision tree: the crossing-dependent checks are HARD only when the
     // solver GENUINELY traverses the fold (branch a). When no method traverses this
-    // fold -- the mandated Riks stalls/underflows on the stable side, and Crisfield /
-    // ConsistentCrisfield reach even LOWER lambda (see the probe matrix in the report)
-    // -- they are documented [FIND]s (branch b) so the achievable-subset run stays
+    // fold -- Riks stalls/underflows on the stable side, and Crisfield /
+    // ConsistentCrisfield reach even LOWER lambda
+    // -- they are documented [FIND]s (branch b) so the run stays
     // green. The physical oracle (not a dLb constant) selects the branch, so the
     // driver auto-promotes these to hard checks if any configuration ever traverses.
     if (genuineCrossing)
@@ -1394,7 +1363,7 @@ int main(int argc, char *argv[])
         const index_t n = (index_t)pts.size();
         const real_t invSqrtN = 1.0 / math::sqrt((real_t)numDof);
 
-        // Cumulative chord length along the stored curve (same metric as before).
+        // Cumulative chord length along the stored curve.
         std::vector<real_t> sArc(pts.size(), 0.0);
         for (size_t p = 1; p < pts.size(); ++p)
         {
@@ -1558,7 +1527,7 @@ int main(int argc, char *argv[])
         };
 
         // ------------------------ PARABOLIC-NEIGHBOURHOOD BOUND -------
-        // THE DEFECT.  The selection above enforces only MINIMUM separations (lamSep,
+        // WHY A BOUND IS NEEDED.  The selection above enforces only MINIMUM separations (lamSep,
         // muSep) -- the guards against a singular Vandermonde.  It has no MAXIMUM: the
         // loop walks outward from the peak until fitPts points are collected, whether
         // or not the quadratic model still holds out there.  Measured in regime (ii) at
@@ -1620,15 +1589,15 @@ int main(int argc, char *argv[])
         // 15.5%, 30.5%, 34.5% and 51.8%.  So every threshold in (1.73%, 10.62%) selects
         // the SAME window in all five, and 0.05 sits essentially at the geometric centre
         // of that interval (sqrt(0.0173*0.1062) = 0.0428), i.e. 2.9x above the widest
-        // accepted drift and 2.1x below the tightest rejected one.  10% -- the first
-        // value tried -- would have sat at the very TOP of the admissible interval, a
+        // accepted drift and 2.1x below the tightest rejected one.  A threshold of 10%
+        // would sit at the very TOP of the admissible interval, a
         // 1.06x margin, which is not the same claim at all.
         // The full drift ladder is PRINTED on every run so this can be re-read from any
         // log instead of taken on trust, and so that a future trace in which the two
         // populations are NOT separated is visible rather than silent.
         //
-        // ONE CAVEAT the ladder cannot see, recorded so it is not rediscovered the hard
-        // way: win[] is built by walking OUTWARD from the peak, alternating sides, so
+        // CAVEAT the ladder cannot see:
+        // win[] is built by walking OUTWARD from the peak, alternating sides, so
         // consecutive mm alternate between an ASYMMETRIC window (a new point on one side
         // only) and the SYMMETRIC one that restores balance at the same span.  Each rung
         // of the ladder therefore reads span growth and symmetry restoration TOGETHER.
@@ -1786,27 +1755,22 @@ int main(int argc, char *argv[])
         //      partner precisely because the bound just declared that point untrustworthy
         //      as DATA, which is a different claim from it being uninformative as an
         //      ERROR ESTIMATE.
-        //  (2) otherwise the narrowest in-bound window (3 points) -- the rule used before
-        //      the neighbourhood bound was added -- which needs mPar >= 4 to be a strictly
-        //      different fit.
+        //  (2) otherwise the narrowest in-bound window (3 points), which needs mPar >= 4
+        //      to be a strictly different fit.
         // Both are half-spreads of the same kind, so neither WIDENS U_samp relative to the
-        // narrowest-in-bound-window rule: measured on the regime-(ii) default the new pairing gives
-        // 4.60e-3 against the old 6.46e-3, and at -L 0.025 it gives 1.91e-4 against the
-        // old 2.08e-4.  The pairing actually used is PRINTED, because a bound formed from
+        // narrowest-in-bound-window rule.  The pairing actually used is PRINTED, because a bound formed from
         // an excluded point is a claim a reader must be able to see and challenge.
         //
         // ------------------------------------------------------------------------
-        // THE NESTED HALF-SPREAD ALONE IS NOT A FAITHFUL ERROR BAR (an earlier finding,
-        // MEASURED and repaired subsequently).  That finding was that U_fit's coverage of
-        // the actual deviation SHRINKS under refinement, and it was left unpatched without
-        // further measurement.  A follow-up measurement confirmed it -- the regime-(ii) arc-length
+        // THE NESTED HALF-SPREAD ALONE IS NOT A FAITHFUL ERROR BAR: its coverage of
+        // the actual deviation SHRINKS under refinement, already at the default -M 5 and
+        // not only at -M 4.  MEASURED on the regime-(ii) arc-length
         // ladder extended to -L 0.2 / 0.1 / 0.05 / 0.025 / 0.0125 / 0.00625 (-N raised
-        // so every trace still rounds the fold) -- and it confirms the finding and shows
-        // it is already LIVE at the shipped default -M 5, not only at -M 4:
+        // so every trace still rounds the fold):
         //
-        //   -L        0.2     0.1     0.05    0.025   0.0125   0.00625
-        //   |dev|   1.42e-3 1.29e-3 3.38e-4 1.14e-4  6.27e-5   6.51e-6
-        //   old/|dev| 5.50x   3.56x   2.04x   1.68x    0.675x    0.999x
+        //   -L           0.2     0.1     0.05    0.025   0.0125   0.00625
+        //   |dev|      1.42e-3 1.29e-3 3.38e-4 1.14e-4  6.27e-5   6.51e-6
+        //   U_samp/|dev| 5.50x   3.56x   2.04x   1.68x    0.675x    0.999x
         //
         // i.e. the bar crosses BELOW the deviation it is supposed to cover at -L 0.0125.
         // The same ladder measured against the DISCRETE fold (lambda*_ext = 6.80813403,
@@ -1815,7 +1779,7 @@ int main(int argc, char *argv[])
         // FIT error) decays the same way: 5.46x, 3.53x, 1.98x, 1.55x, 0.797x, 0.403x.
         // So this is NOT an artefact of |dev| bottoming out on the discretisation.
         //
-        // WHY.  Exactly as diagnosed: once BOTH nested windows sit inside the
+        // WHY.  Once BOTH nested windows sit inside the
         // parabolic neighbourhood they differ by SAMPLING, not by model error, and the
         // sampling difference vanishes faster than the truncation error does.  Candidate
         // replacements were measured on the same ladder and all of them fail (ratios
@@ -1831,7 +1795,7 @@ int main(int argc, char *argv[])
         //   * widest ladder vertex spread  13.4x, 9.9x, 7.8x, 3.1x, 3.9x, 0.81x -- still
         //     decaying, still crosses below 1.
         //
-        // THE REPAIR, and it is NOT a widening factor: the missing term is a FLOOR that
+        // THE FLOOR U_tol is NOT a widening factor: the missing term is a FLOOR that
         // the neighbourhood bound itself already names.  That bound accepts a window
         // whose fitted curvature may differ from the reference by as much as
         // curvTol * |a| -- that is precisely what "stationary to curvTol" concedes.  A
@@ -1855,11 +1819,11 @@ int main(int argc, char *argv[])
         // The two are estimates of the SAME quantity (the vertex's departure from the
         // true fold) by two independent routes -- window ambiguity and admitted curvature
         // ambiguity -- so the honest bar is the LARGER, not their sum.  MEASURED coverage
-        // of the new bar on the same ladder, against |dev| and against the fit error:
+        // of U_fit on the same ladder, against |dev| and against the fit error:
         //
-        //   -L         0.2    0.1    0.05   0.025  0.0125  0.00625
-        //   new/|dev|  5.50x  3.56x  2.48x  7.82x   3.54x   20.55x
-        //   new/|fit|  5.46x  3.53x  2.41x  7.21x   4.18x    8.30x
+        //   -L           0.2    0.1    0.05   0.025  0.0125  0.00625
+        //   U_fit/|dev|  5.50x  3.56x  2.48x  7.82x   3.54x   20.55x
+        //   U_fit/|fit|  5.46x  3.53x  2.41x  7.21x   4.18x    8.30x
         //
         // -- no decaying trend and minimum 2.41x.  Read those two rows with the caveat
         // that mPar is NOT constant along the ladder (3,3,3,4,3,5), and R = rPar doubles
@@ -1871,17 +1835,14 @@ int main(int argc, char *argv[])
         // lambda*_fit overshoots and partly cancels the 9.61e-6 mesh error; against the
         // fit error the same rung is 8.30x.)
         // U_samp still binds on the two coarsest rungs and in
-        // regime (i), so the new term takes over only where the old one collapsed; the
-        // default regime-(i) and default regime-(ii) runs print an UNCHANGED U_fit.
-        // The -M 4 / -M 5 inconsistency previously flagged is gone by construction: U_tol
-        // depends only on a(mPar) and rPar, and mPar is the same in both, so at
-        // --forcingCallback -L 0.025 -N 400 the bar is now 8.9132e-4 for EVERY -M from 4
-        // to 9 (it was 1.637e-5 at -M 4 against 1.913e-4 at -M 5, an 11.7x gap for a
-        // bit-identical estimate 6.808010422).
+        // regime (i); U_tol takes over where the nested half-spread collapses.
+        // U_tol depends only on a(mPar) and rPar, and mPar is the same in both, so at
+        // --forcingCallback -L 0.025 -N 400 the bar is 8.9132e-4 for EVERY -M from 4
+        // to 9 (estimate 6.808010422).
         //
-        // @warning WHAT IS STILL NOT COVERED, stated rather than hidden: in regime (i)
+        // @warning WHAT IS NOT COVERED: in regime (i)
         // U_samp binds and the coverage is 2.59x, 1.01x, 0.39x, 0.59x over -L 0.2 ...
-        // 0.025 -- i.e. the bar is still too tight there, unchanged by this task.  That
+        // 0.025 -- i.e. the bar is too tight there.  That
         // is not the same defect: in regime (i) the window sits entirely on the rising
         // branch and returns |a| ~ 1.19 against a fold curvature of ~9.8 (see the
         // arc-length accuracy check block), so the fit is wrong by a factor the fit itself cannot see and NO bound
@@ -1890,13 +1851,12 @@ int main(int argc, char *argv[])
         // not of the estimator, and widening U_fit until it covered would be exactly the
         // tuning this driver refuses.
         //
-        // SCOPE NOTE, so the asymmetry is visible rather than discovered later: U_tol is
+        // SCOPE NOTE: U_tol is
         // computable whenever the fit is accepted, including at -M 3 where U_samp is
         // degenerate (measured 2.06x and 2.50x coverage at -L 0.1 and -L 0.025).  The
-        // availability gate is nevertheless left exactly where it was put -- U_fitOk
-        // still requires a strictly different nested window -- because flipping it would
-        // promote it at -M 3 from a documented [FIND] to a hard check, which is a
-        // change of a check's status and outside this task.
+        // availability gate is nevertheless U_fitOk, which
+        // still requires a strictly different nested window, because relaxing it would
+        // promote it at -M 3 from a documented [FIND] to a hard check.
         real_t lvN=0, svN=0, rmsN=0, aN=0;
         const char* U_fitPair = "none";
         real_t U_samp = 0.0;
@@ -2067,14 +2027,13 @@ int main(int argc, char *argv[])
     // orders below any deviation that would signal a genuinely mis-fitted parabola.
     //
     // HONEST SCOPE: this check is STRUCTURALLY TRIVIAL whenever mPar == 3,
-    // which is the shipped default.  A 3-point parabola INTERPOLATES its data (residual
+    // which is the default.  A 3-point parabola INTERPOLATES its data (residual
     // 5.1e-16), so it passes through (s_peak, lambda_max) exactly, and the a < 0 guard
     // makes it concave -- hence its vertex dominates lambda_max by construction and this
     // check CANNOT fail there.  It remains a genuine test only when mPar >= 4 (measured:
-    // --forcingCallback -L 0.025), and it was a genuine, FAILING test before this fix
-    // when the unbounded window reached mPar = 5.  So on the default regime-(ii) path the
-    // informative check is the arc-length accuracy check alone; (T2) is retained because it is the sentinel that
-    // fires the moment a window is again allowed too wide.
+    // --forcingCallback -L 0.025).  So on the default regime-(ii) path the
+    // informative check is the arc-length accuracy check alone; (T2) is the sentinel that
+    // fires if a window is ever allowed too wide.
     report(lambda_fit >= Lmax - 1e-12,
            "lambda*_fit >= lambda_max (fitted vertex dominates the traced peak)");
 
@@ -2116,24 +2075,23 @@ int main(int argc, char *argv[])
     // entirely on the RISING branch and measures the branch curvature, not the fold's.
     // (That derivation uses lambda_ref and is therefore a COMMENT only; the bound the
     // driver actually applies uses no such quantity.)  The neighbourhood bound
-    // introduced cuts the window back to its minimum 3 points here -- the
-    // curvature drifts 51.8% by m = 4 -- which improves lambda*_fit from 6.8798+ to
-    // 6.8798 and, more importantly, makes it INDEPENDENT of -M: before the bound the
-    // deviation grew 0.0717 -> 0.2163 -> 0.5990 at m = 3, 4, 5 and the guard then
-    // rejected the fit outright at m = 6...9, so redundancy actively destroyed the
-    // estimate.  Meanwhile the fit residual ran 5.1e-16 (m=3) ... 7.5e-3 (m=9), i.e. it
-    // did NOT signal the failure, because the error is smooth systematic model bias and
+    // cuts the window back to its minimum 3 points here -- the
+    // curvature drifts 51.8% by m = 4 -- which makes lambda*_fit (6.8798)
+    // INDEPENDENT of -M.  On this run (dead-load Riks, -L 0.1), a window of m points
+    // NOT limited by the bound deviates by 0.0717 -> 0.2163 -> 0.5990 at m = 3, 4, 5,
+    // and the guard rejects the fit outright at m = 6...9: redundancy destroys the
+    // estimate.  The fit residual of that unbounded window, 5.1e-16 (m=3) ... 7.5e-3
+    // (m=9), does NOT signal the failure, because the error is smooth systematic model bias and
     // not noise -- which is why the bound reads the CURVATURE and not the residual.
     // The remaining 0.0717 deviation is irreducible in this regime: the vertex is still
     // 5.3 achieved steps beyond the last data point, U_fit comes out 0.0723 -- 1.4x
-    // wider than the 0.05 the check used to demand -- and reporting that wide truth is
+    // wider than the 0.05 of the soft check below -- and reporting that wide truth is
     // the point; tuning 0.05 upward until it passes would not be.
     // In regime (ii) the vertex is BRACKETED by data, rho is meaningless, and the
     // curvature spread U_fit becomes a genuine interpolation error bar -- so the same
-    // estimator, unchanged, carries a hard check there.  This was its first gate and
-    // it FAILED there by 1.9x its own error bar; this was traced to the missing
-    // upper bound on the window (see the neighbourhood block above) and the check now
-    // passes with |dev| = 1.29e-3 against U_fit + slack_disc = 5.60e-3.
+    // estimator, unchanged, carries a hard check there.  With the window limited by the
+    // PARABOLIC-NEIGHBOURHOOD BOUND of section (2), the check passes with |dev| = 1.29e-3
+    // against U_fit + slack_disc = 5.60e-3.
     if (twoSided && U_fitOk)
         report(math::abs(lambda_fit - lambda_ref) <= U_fit + slack_disc,
                "|lambda*_fit - 6.808124423| <= U_fit + slack_disc (regime (ii), "
@@ -2143,7 +2101,7 @@ int main(int argc, char *argv[])
         // 3 points AND the neighbourhood bound excluded nothing -- i.e. -M 3 -- or the
         // nested refit was rejected).  Hardening on slack_disc alone here would
         // assert |dev| <= 1e-3 on an estimate carrying no error bar at all -- exactly
-        // the kind of unjustified tolerance this task removes.  Report the finding.
+        // the kind of unjustified tolerance this driver refuses.  Report the finding.
         softReport(false,
                "|lambda*_fit - 6.808124423| <= U_fit + slack_disc (regime (ii): no "
                "honest U_fit could be formed, so no hard bound is claimed -- see the "
@@ -2152,7 +2110,7 @@ int main(int argc, char *argv[])
         // NOTE the "fitOk &&": when the guard rejects the parabola, lambda_fit IS
         // lambda_max, and lambda_max happens to sit 0.012 from lambda_ref -- so
         // without this conjunct a REJECTED fit would report [ OK ] here and the
-        // fallback would once again hide the estimator's failure behind the raw peak,
+        // fallback would hide the estimator's failure behind the raw peak,
         // so a fallback must never be reported as a satisfied accuracy claim.
         softReport(fitOk && math::abs(lambda_fit - lambda_ref) <= 0.05,
                "|lambda*_fit - 6.808124423| <= 0.05  (soft in regime (i): " +
@@ -2167,9 +2125,9 @@ int main(int argc, char *argv[])
     // (3) lambda*_ext: extended singular-point solve seeded from the pre-crossing
     //     stored point (U_k, L_k) = the last stored stability-+1 point (flipIdx).
     //     testPoint=false is essential (with true the limit-point classification
-    //     SKIPS the extended solve). Amendment-3 seeding recipe:
+    //     SKIPS the extended solve). Seeding recipe:
     //       * bisection OFF (its near-fold Riks stepping diverges);
-    //       * SingularPointComposite ON (manifold-accurate termination, fix C);
+    //       * SingularPointComposite ON (manifold-accurate termination);
     //       * seed the null mode m_V EXPLICITLY: setSolution + computeStability(true)
     //         factorizes K at the pre-crossing point, then isBifurcation(false) runs
     //         the power iteration that leaves m_V seeded as a member; testPoint=false
@@ -2190,7 +2148,7 @@ int main(int argc, char *argv[])
             solver->setPrevious(pts[prev].U, pts[prev].L);
             solver->options().setInt   ("MaxIter",100);
             solver->options().setReal  ("SingularPointComputeTolB",0);     // bisection OFF
-            solver->options().setSwitch("SingularPointComposite",true);    // fix C
+            solver->options().setSwitch("SingularPointComposite",true);
             solver->applyOptions();
 
             // Seed the null mode m_V at the pre-crossing point. (computeStability is
@@ -2220,8 +2178,7 @@ int main(int argc, char *argv[])
                << "  (|dev| = " << math::abs(lambda_ext - lambda_ref) << ", "
                << extClock.stop() << " s)\n";
     }
-    // HARD check when the recipe converges; honest [FIND] fallback otherwise
-    // (amendment 3: the recipe-followed-verbatim non-convergence remains PASS-eligible).
+    // HARD check when the recipe converges; honest [FIND] fallback otherwise.
     if (extOk)
         report(math::abs(lambda_ext - lambda_ref) <= 0.01,
                "|lambda*_ext - 6.808124423| <= 0.01");

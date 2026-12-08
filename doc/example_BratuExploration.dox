@@ -5,7 +5,7 @@ namespace gismo {
 
 
 Traces the fold of the Liouville-Bratu-Gelfand problem with \ref gsALMRiks driven by
-\ref gsALMExploration.
+\ref gsALMExploration, which is given the solver through a \ref gsALMExplorationAdapter.
 
 The benchmark is the unit-square problem
 

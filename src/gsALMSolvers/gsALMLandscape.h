@@ -29,6 +29,16 @@ namespace gismo
     branch-point connectivity so that the whole diagram forms a tree rooted at
     one (or more) seed curves.
 
+    The structure is the output L of Wouters (2019), Alg. 8.1, p.252-253 ("Each element
+    (P,B,S) of L corresponds to a different curve with points P, bifurcations B and
+    stability results S"); BifurcationKit stores its diagram as a tree of BifDiagNode
+    (code: src/bifdiagram/BifurcationDiagram.jl:17-32).
+
+    Reference: Wouters (2019): M. Wouters, Automatic exploration techniques for the
+    numerical continuation of large-scale nonlinear systems,
+    PhD thesis, Universiteit Antwerpen, 19 Sep 2019,
+    https://repository.uantwerpen.be/docman/irua/dbe220/161765.pdf
+
     This is a pure in-memory container plus CSV/Paraview writers: it contains
     no solver logic.
 
@@ -42,6 +52,10 @@ class gsALMLandscape
 public:
 
     /// @brief A single point on a curve of the landscape.
+    ///
+    /// Home-made convention: the provenance fields (equilibrium, unresolved, bracketLo,
+    /// bracketHi, bracketProbes, multiplicityReduced) are bookkeeping for which no
+    /// published counterpart was found; what each records and why is stated at the field.
     struct Point
     {
         gsVector<T>     U;              ///< free-DOF solution vector
@@ -59,6 +73,10 @@ public:
         ///
         /// Storing the COUNT (not the +-1 sign in \c stability) is what lets a
         /// reader distinguish a 0->1 crossing from a 1->2 secondary one.
+        ///
+        /// Home-made convention: the -1 sentinel, for the reason above. The per-point
+        /// stability record corresponds to the stability results S of the output L of
+        /// Wouters (2019), Alg. 8.1, p.252.
         index_t         negatives;
         bool            isBifurcation;  ///< marked singular point
         /// @brief True iff this ROW satisfies the residual test that was used to
@@ -78,7 +96,7 @@ public:
         /// read the caller's own \c SingularPointComposite setting, not this
         /// flag.
         ///
-        /// The replacement filter for "give me only certified singular points":
+        /// The filter for "give me only certified singular points":
         /// a stored extended-solve point is identified by
         /// \c isBifurcation \c == \c true \c && \c stability \c == \c 0;
         /// \c unresolved \c == \c true marks a point no singular-point solve
@@ -104,13 +122,15 @@ public:
         /// absent.
         T               bracketHi;
         /// @brief Total bisection probes spent, over the first localization attempt
-        /// and every retry, at this crossing. \c -1 means NOT RECORDED -- either the
-        /// point is not an unresolved localization failure, or it predates this field.
+        /// and every retry, at this crossing. \c -1 means NOT RECORDED -- the
+        /// point is not an unresolved localization failure.
         /// \c bracketProbes \c >= \c 0 is the single discriminator that says
         /// \c bracketLo / \c bracketHi are meaningful.
         ///
         /// This is a HOOK for a later resume API to re-attempt the crossing instead of
         /// rediscovering it -- no such consumer exists yet.
+        ///
+        /// Home-made convention: the -1 sentinel, because 0 is a valid probe count.
         index_t         bracketProbes;
         /// @brief OBSERVATION, not inference: the tangent inertia reported by the
         /// solver (\c negatives()) changed by MORE than one between the two accepted
@@ -251,6 +271,7 @@ public:
     /// The root group carries the attribute "gsALMLandscapeSchemaVersion"
     /// (see hdf5SchemaVersion()). Only available in gsHDF5-enabled builds.
     /// Lets gsHDF5 errors propagate.
+    /// (Wouters (2019), §8.3, also saves results to HDF5 (Save.py); analogy only.)
     void saveHDF5(const std::string & fname) const;
 
     /// @brief Replaces the current contents with a landscape previously written

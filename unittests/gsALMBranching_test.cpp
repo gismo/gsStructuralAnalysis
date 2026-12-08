@@ -1467,7 +1467,7 @@ TEST(runE_two_cylinder_no_tangent_assumed_double)
 }
 
 // ===========================================================================
-// 22. Fixture F7: the round-off F_mu case (CH reproduction)
+// 22. Fixture F7: the round-off F_mu case
 // ===========================================================================
 TEST(roundoff_Fmu_trivial_branch_double)
 {
@@ -2185,11 +2185,8 @@ TEST(d4w_diagnose_closed_form_and_scaling)
             }
         }
 
-        gsInfo << "  [D4 diag s="<<s<<"] p3="<<fine.p3<<" d4Residual="<<fine.d4Residual
-               <<" d4ResidualScaled="<<fine.d4ResidualScaled<<" normB="<<fine.normB<<"\n";
+        gsInfo << "  [D4 diag s="<<s<<"] p3="<<fine.p3<<" normB="<<fine.normB<<"\n";
         CHECK_CLOSE((b-1.0)*s/4.0, fine.p3, 1e-5*(b-1.0)*s/4.0);
-        CHECK_CLOSE((1.0+c)*(b-1.0)*s*s, fine.d4Residual, 1e-5*(1.0+c)*(b-1.0)*s*s);
-        CHECK_CLOSE(4.0/3.0, fine.d4ResidualScaled, 1e-5*4.0/3.0);
         CHECK_CLOSE((1.0+c)*s, fine.normB, 1e-10*(1.0+c)*s);
 
         gsInfo << "  [D4 diag s="<<s<<"] maxRel2Scaled="<<fine.maxRel2Scaled<<" p2="<<fine.p2
@@ -3092,7 +3089,7 @@ TEST(overloads_and_step_sets)
 
 /// gsALMBase::branchPointDiagnostics's purity contract exercised on a real subclass: a counting
 /// sentinel Jacobian_t that always returns false (so it cannot, by itself, assemble anything),
-/// plus an override of the F9 hook the diagnostics helper actually binds. If the helper's factored
+/// plus an override of the `_assembleBranchJacobian` hook the diagnostics helper actually binds. If the helper's factored
 /// solver, kernel or FD kit ever fell through to the ALM's own m_solver/m_jacMat/m_V, EITHER this
 /// sentinel would be called, or the recorded before/after state below would disagree.
 class DiagPurityALM : public gsALMLoadControl<real_t>

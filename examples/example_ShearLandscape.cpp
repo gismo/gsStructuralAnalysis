@@ -1,6 +1,6 @@
 /** @file example_ShearLandscape.cpp
 
-    @brief Wires the M0.5 perturbation-free shear-wrinkling shell problem
+    @brief Wires the perturbation-free shear-wrinkling shell problem
     into the gsALMExploration orchestrator, traces the rest-state seed curve
     AND the wrinkled branch curve(s) that emanate from its certified
     bifurcation(s), and exports the resulting landscape (CSV + HDF5 + a
@@ -55,6 +55,7 @@
 #include <gsStructuralAnalysis/src/gsALMSolvers/gsALMBase.h>
 #include <gsStructuralAnalysis/src/gsALMSolvers/gsALMLoadControl.h>
 #include <gsStructuralAnalysis/src/gsALMSolvers/gsALMExploration.h>
+#include <gsStructuralAnalysis/src/gsALMSolvers/gsALMExplorationAdapter.h>
 
 using namespace gismo;
 
@@ -273,7 +274,7 @@ struct Oracle
   index_t branchJobsQueued = -1, branchJobsTraced = -1, branchJobsDropped = -1;
   real_t lambdaStar = 0;
   // Gates |measured lambda* - lambdaStar| (the first certified bifurcation
-  // crossing). The shipped value is a JUDGEMENT, not a measurement: repeated
+  // crossing). The default value is a JUDGEMENT, not a measurement: repeated
   // runs of one binary at a fixed mesh reproduce lambda* to every printed
   // digit, so the observed round-off spread is exactly zero and no "k times
   // the observed spread" rule can select a tolerance from it. 1e-5 is
@@ -458,7 +459,7 @@ int main (int argc, char** argv)
 {
     // ---------------------- Input options (defaults run in seconds) --------
     index_t numElevate = 2;      // -> cubic basis
-    index_t numHref    = 3;      // shipped mesh; -r 2 is a cheaper development mesh
+    index_t numHref    = 3;      // default mesh; -r 2 is a cheaper development mesh
     index_t maxit       = 25;    // max Newton iterations per corrector step
 
     real_t aDim        = 2.0;    // sheet length (x, sheared)
@@ -478,11 +479,9 @@ int main (int argc, char** argv)
     real_t tol          = 1e-6;
     real_t tolU         = 1e-6;
     real_t tolF         = 1e-3;
-    // Branch-switch nudge scale (Perturbation). Unexercised in the no-branch baseline run (no branch is
-    // traced -- MaxCurves=1), kept at M0.5's calibrated value for parity with the
-    // oracle driver and because SingularPointComputeTolB!=0 already engages the
+    // Branch-switch nudge scale (Perturbation). SingularPointComputeTolB!=0 engages the
     // bisection localization path this value also governs; the library default
-    // 1e3 (gsALMBase.hpp:30) is NOT used here.
+    // 1e3 (gsALMBase<T>::defaultOptions) is NOT used here.
     real_t tau           = 1e1;
     real_t spTolE        = 1e-6;   // SingularPointComputeTolE (extended-system tol)
     real_t spTolB        = 1e-4;   // SingularPointComputeTolB (bisection first stage; 0=off, REQUIRED here)
@@ -494,23 +493,21 @@ int main (int argc, char** argv)
     // Explorer options.
     index_t maxCurves    = 8;      // library default (gsALMExploration.hpp:35): traces the seed
                                     // curve AND the branch curve(s) it queues at its certified
-                                    // bifurcation(s) -- up to 5 curves expected (arithmetic
-                                    // applied to the no-branch baseline's measurement), before any singular point found
-                                    // ON a branch curve; whether 8 is enough is a MEASUREMENT
+                                    // bifurcation(s) -- up to 5 curves expected before any singular point is found
+                                    // ON a branch curve
     index_t maxPoints    = 20;     // per-SWEEP budget; measured >= 13/14 accepted points needed to
                                     // reach the crossing at -r3/-r2 -- NOT the generic 10-15
     real_t dLb           = 1e-2;   // explorer "Length": seed-curve arc length
-    real_t dLbSwitch     = 1e-2;   // explorer "SwitchLength": branch-curve arc length (the retrace safety net now LIVE)
+    real_t dLbSwitch     = 1e-2;   // explorer "SwitchLength": branch-curve arc length (the retrace safety net is active)
     real_t branchEscape  = -1.0;   // sentinel: unset => explorer's own BranchEscape default (-1,
-                                    // "reuse 1/Perturbation") governs; only set if calibration (C11)
-                                    // needs it -- NOT a dedup knob, permitted to be tuned
+                                    // "reuse 1/Perturbation") governs -- NOT a dedup knob
 
     real_t lambdaOracle  = -1.0;   // sentinel: unset => the lambda gate is [SKIP]ped, never silently passed
     std::string oracleFile = "";   // sentinel: empty => the structural landscape oracle is
                                     // reported [SKIP] and never flips the exit code
     real_t flatFloor      = 1e-4;  // amplitude gate (max|z|) for the per-point/per-curve MODE
                                     // classification -- the same physical quantity and value as
-                                    // the existing branch-flatness floor (M0.5's first post-switch
+                                    // the branch-flatness floor (the first post-switch
                                     // amplitude 0.0301 clears it by 2.5 decades). Exposed so the
                                     // PHANTOM check can be OBSERVED to fail (--flatFloor 1), not
                                     // to be tuned in a normal run.
@@ -519,14 +516,13 @@ int main (int argc, char** argv)
                                     // across resolution is MEASURED, not assumed (see the
                                     // resolution sweep printed below).
     bool   verbose        = false;  // gsCmdLine::addSwitch is XOR: MUST default false
-    // addSwitch is XOR (gsCmdLine.cpp:296-298): the bound variable MUST init false so that ON
-    // (the shipped default, C3 USER DECISION) is what a bare invocation gets.
+    // addSwitch is XOR: the bound variable MUST init false so that ON
+    // (the default) is what a bare invocation gets.
     bool   spCompositeOff = false;
-    // (C-A6): additive-only diagnostic switch, XOR rule (addSwitch is XOR --
-    // the bound variable MUST init false). Off by default so every run
-    // reproduces byte-for-byte; turns on the solver's own per-iteration
-    // extended-solve residual breakdown (_stepOutputExtended, gsALMBase.hpp) for
-    // part A's m_residueF/m_residueU measurement.
+    // Diagnostic switch, XOR rule (addSwitch is XOR --
+    // the bound variable MUST init false). Off by default, so the output is unchanged;
+    // turns on the solver's own per-iteration extended-solve residual breakdown
+    // (_stepOutputExtended, gsALMBase.hpp: m_residueF/m_residueU).
     bool   solverVerbose  = false;
 
     gsCmdLine cmd("Shear-wrinkling shell problem traced through gsALMExploration "
@@ -811,7 +807,7 @@ int main (int argc, char** argv)
     solver->options().setReal  ("SingularPointComputeTolE",spTolE);
     // Sentinel guard (`>= 0`, not `> 0`): 0 is itself a meaningful SingularPointTestTol.
     if (spTolT >= (real_t)0) solver->options().setReal("SingularPointTestTol",spTolT);
-    // C3 (USER DECISION 2026-08-24): ON by default. This is a gsALMBase option -- setting
+    // ON by default. This is a gsALMBase option -- setting
     // it on the explorer below would be a silent no-op (gsALMExploration.h:259-264) -- and
     // must be applied (solver->applyOptions() below) before the solver is handed to the
     // explorer, or the extended solve keeps the WEAKER (singularity-only) test while the
@@ -831,16 +827,17 @@ int main (int argc, char** argv)
     std::string dirname = "ShearLandscapeResults";
     gsFileManager::mkdir(dirname); // ONE level -- gsFileManager::mkdir never creates parents
 
-    gsALMExploration<real_t> expl(solver);
+    gsALMExplorationAdapter<real_t> access(solver);
+    gsALMExploration<real_t> expl(&access);
     expl.options().setInt   ("MaxCurves",maxCurves);
     expl.options().setInt   ("MaxPointsPerCurve",maxPoints);
     expl.options().setReal  ("Length",dLb);
     expl.options().setReal  ("SwitchLength",dLbSwitch);
     expl.options().setSwitch("Verbose",verbose);
     expl.options().setString("OutputPrefix",dirname + "/landscape");
-    // BranchPoints intentionally left at its library default (2, "+/- tau1"), per C2/C11.
+    // BranchPoints intentionally left at its library default (2, "+/- tau1").
     // BranchEscape: sentinel (<0) leaves the library default (-1, "reuse 1/Perturbation");
-    // only overridden if C11's tau calibration needs a separate escape magnitude.
+    // only overridden when a separate escape magnitude is wanted.
     if (branchEscape >= (real_t)0) expl.options().setReal("BranchEscape",branchEscape);
 
     // Out-of-plane (z) amplitude of a deformed sheet: undeformed z==0, so this is
@@ -886,7 +883,7 @@ int main (int argc, char** argv)
     const auto & pts0 = ls.curve(0).points;
     const std::vector<index_t> bifIdx = ls.bifurcationIndices(0);
 
-    // C6: a censored curve (hit the point cap with NO singular point at all) is
+    // A censored curve (hit the point cap with NO singular point at all) is
     // "ran out of budget", never to be confused with "no bifurcation exists".
     const bool censored = (pts0.size() >= static_cast<size_t>(maxPoints)) && bifIdx.empty();
     if (censored)
@@ -972,12 +969,11 @@ int main (int argc, char** argv)
                  "   (fundamental path expected flat)");
     else
       gsInfo << "[FIND] max|z| over stored seed-curve points: not examined (no point carried a stored deformed geometry)\n";
-    // The retrace safety net is LIVE here (C5): with MaxCurves > 1 there ARE other
+    // With MaxCurves > 1 there ARE other
     // stored curves for isRetrace to compare a sweep against. The explorer prints its
     // own end-of-solve "retrace safety net (isRetrace) fired R of T evaluations (P%)"
-    // line unconditionally under --verbose (gsALMExploration.hpp:1818-1822) -- this
-    // driver does not re-derive R/T (no public getter, C5) and the report quotes that
-    // line verbatim from the --verbose log instead.
+    // line unconditionally under --verbose; this
+    // driver does not re-derive R/T (no public getter), so read it from that line.
     gsInfo << "retrace safety net: see the --verbose 'retrace safety net (isRetrace) "
               "fired R of T evaluations' line above for R/T (the retrace safety net is LIVE with MaxCurves>1)\n";
     gsInfo << "====================================================================\n";
@@ -1004,11 +1000,11 @@ int main (int argc, char** argv)
                 "mesh-dependent, see -r/-e above)\n";
 
     // =========================================================================
-    // C4: residual-ratio probe, the shear counterpart of the Bratu `168`
-    // (example_ModifiedBratuExploration.cpp:1507-1552). Measured over EVERY
-    // stored point of EVERY curve. REPORTED ONLY, never gated: TolF=1e-3 (M0.5
-    // inherited) while this bound is 1e-6-scaled, so asserting it would be
-    // internally inconsistent (C4). ALResidual mutates displ/BCs -- restored
+    // Residual-ratio probe, the shear counterpart of the one in
+    // example_ModifiedBratuExploration.cpp. Measured over EVERY
+    // stored point of EVERY curve. REPORTED ONLY, never gated: TolF=1e-3
+    // while this bound is 1e-6-scaled, so asserting it would be
+    // internally inconsistent. ALResidual mutates displ/BCs -- restored
     // immediately after the loop.
     // =========================================================================
     const real_t ForceNorm = Force.norm();
@@ -1036,7 +1032,7 @@ int main (int argc, char** argv)
           { worstOrdinaryRatio = ratio; worstOrdinaryL = pt.L; }
         }
       }
-      // Restore driver state (ALResidual's caveat, C4): the probe must not leave
+      // Restore driver state (ALResidual's caveat): the probe must not leave
       // displ/BCs at the last point's lambda.
       displ.setValue(0.0,3);
       assembler->updateBCs(BCs);
@@ -1069,10 +1065,10 @@ int main (int argc, char** argv)
     }
 
     // =========================================================================
-    // C12: per-curve branch-switch / dedup accounting, plus C6's companion
+    // Per-curve branch-switch / dedup accounting, plus a companion
     // max|z| CSV (the library CSV has no max|z| column). The checks below confirm at
     // least one branch curve exists and is non-flat; the accepted-
-    // point count is corrected to exclude stored refined singular points.
+    // point count excludes stored refined singular points.
     // =========================================================================
     gsInfo << "\n=== branch-curve / dedup accounting (C12), SingularPointComposite="
            << (!spCompositeOff ? "ON" : "OFF") << " ===\n";
@@ -1106,7 +1102,7 @@ int main (int argc, char** argv)
       const auto & pts = curveC.points;
       const bool isBranch = (curveC.parentCurve != -1);
       if (isBranch) { anyBranchCurve = true; ++nBranchCurves; }
-      // C12 censoring: a single-direction seed curve caps at maxPoints; a
+      // Censoring: a single-direction seed curve caps at maxPoints; a
       // both-directions branch curve caps at 2*maxPoints (bothDirections=true
       // for every non-restState job, gsALMExploration.hpp:1417).
       const index_t cap = isBranch ? 2*maxPoints : maxPoints;
@@ -1117,7 +1113,7 @@ int main (int argc, char** argv)
       {
         const auto & pt = pts[p];
         if (pt.isBifurcation && pt.stability == 0) ++nSingularStored;
-        real_t z = -1.0; // sentinel: "not recorded" (C6, 0 is a valid flat amplitude)
+        real_t z = -1.0; // sentinel: "not recorded" (0 is a valid flat amplitude)
         if (pt.deformed.nPatches() != 0)
         {
           z = outOfPlaneAmp(pt.deformed);
@@ -1148,7 +1144,7 @@ int main (int argc, char** argv)
       const bool censoredC = (pts.size() >= (size_t)cap) && bifIdxC.empty();
       // [FIND] CENSORED tests pts.size() against the FULL both-directions cap
       // (2*maxPoints for a branch curve), which is unreachable whenever one of
-      // the curve's two sweeps was discarded as a retrace (C5) -- the common
+      // the curve's two sweeps was discarded as a retrace -- the common
       // case here. That leaves "every sweep ran to its full per-sweep budget
       // without an early stop" invisible: print it
       // separately, since it is truncation by MaxPointsPerCurve even when the
@@ -1187,11 +1183,11 @@ int main (int argc, char** argv)
            "landscape_amplitude.csv row count equals ls.nPoints()");
 
     // (HARD): at least one branch curve exists. Falsifiable by --maxCurves 1
-    // (reproduces the no-branch baseline's landscape: no branch curve, this check MUST print [FAIL]).
+    // (no branch curve is traced, so this check MUST print [FAIL]).
     report(anyBranchCurve, "at least one branch curve exists (a curve with parentCurve != -1)");
 
-    // (HARD): at least one branch curve is NOT flat (max|z| > 1e-4; M0.5's
-    // first post-switch amplitude is 0.0301, 2.5 decades above this floor -- C13).
+    // (HARD): at least one branch curve is NOT flat (max|z| > 1e-4; the
+    // first post-switch amplitude is 0.0301, 2.5 decades above this floor).
     // Absence of ANY stored geometry on a branch curve is a DEFECT (the driver
     // installs a solution constructor), not a skip -- report(false), not [SKIP].
     if (!anyBranchDeformed)
@@ -1309,8 +1305,7 @@ int main (int argc, char** argv)
     // explorer options above) versus branch curves actually traced. The
     // difference is jobs the retrace safety net discarded, not a topology
     // change (a --branchEscape sweep at several thresholds left the same
-    // branches dropped at every setting) -- stated here in words rather
-    // than a fixed queued/dropped/traced letter scheme.
+    // branches dropped at every setting).
     index_t nQueued = 0, nTraced = 0, nDropped = 0;
     {
       index_t certifiedCount = 0;
@@ -1349,7 +1344,7 @@ int main (int argc, char** argv)
       }
     }
 
-    // Transverse (width) station dependence, at the shipped --profileSamples.
+    // Transverse (width) station dependence, at the default --profileSamples.
     gsInfo << "\nwidth-station sweep, profileSamples=" << profileSamples << ":\n";
     {
       const std::vector<real_t> vSweep = {0.25, 0.5, 0.75};
@@ -1559,7 +1554,7 @@ int main (int argc, char** argv)
     gsInfo << "====================================================================\n";
 
     // =========================================================================
-    // C7: HDF5 round-trip. "the file exists" barely fails; reload it and compare
+    // HDF5 round-trip: reload the written file and compare
     // curve/point counts against the in-memory landscape.
     // =========================================================================
 #ifdef gsHDF5_ENABLED

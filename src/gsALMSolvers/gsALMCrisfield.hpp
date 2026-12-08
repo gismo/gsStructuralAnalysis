@@ -25,67 +25,59 @@ void gsALMCrisfield<T>::defaultOptions()
 {
     Base::defaultOptions();
     // THE DEFAULT IS Scaling = -1: the AUTOMATIC state-dependent phi, i.e. Lam & Morley 1992
-    // eq. (11) A0 = p0'p0/lambda0^2, with their eq. (22) A0 = dq'dq at the origin exception --
+    // eq. (11), p.173, A0 = p0'p0/lambda0^2, with their eq. (22), p.175, A0 = dq'dq at the
+    // origin exception --
     // see predictor(). p0 is a DISPLACEMENT, so A0 = |U|^2/Lambda^2 here. -1 is the ONLY
     // value for which m_phi_user is false, so any other value is used verbatim as a fixed psi.
     //
     // Scaling = 0 gives the CYLINDRICAL constraint |DeltaU|^2 = ds^2, i.e. A0 = 0: the load
     // term is dropped from the metric. It is a legitimate option and most in-tree call sites
-    // pin it themselves, but it is NOT the shipped default -- see the literature note below.
+    // pin it themselves, but it is NOT the default -- see the literature note below.
     //
-    // THE FAILING CONFIGURATION is Scaling = 0 with BorderedFallback = false: fixture F's
+    // THE FAILING CONFIGURATION is Scaling = 0 with BorderedMode = "Off": fixture F's
     // fundamental path (u2 == 0, A0 == 0) advances u1 by EXACTLY ds, so a step lands
     // head-on on the fold at u1 = 1.0 (det K = 0), the elimination's discriminant cancels
     // to exactly 0 (see (a) on the class doc), and crisfield_root_selection_never_retraces
     // / crisfield_fold_rounding_is_scale_invariant fail. Two independent ways out: the
     // shipped Scaling = -1 (the automatic phi avoids the head-on step), or
-    // BorderedFallback = true (the bordered chart rounds the fold). Turning
-    // BorderedFallback ON at the shipped Scaling = -1 reopens nothing. The Scaling = 0
+    // BorderedMode = "Fallback" (the bordered chart rounds the fold). Setting
+    // BorderedMode = "Fallback" at the shipped Scaling = -1 reopens nothing. The Scaling = 0
     // precondition here is a fixed (state-independent) metric: under Scaling = -1 phi is
     // RECOMPUTED every step from the
     // state (see predictor()), so the constraint metric itself changes step to step and the
     // fixture's ds is only commensurate with the fold location under the fixed metric.
     //
     // Literature is split on cylindrical (Scaling = 0) vs. the automatic phi. Crisfield 1981
-    // and Bellini & Chulya 1987 recommend cylindrical; against it: Lam & Morley 1992 (p.173,
+    // (eq. (9), p.56: "numerical experience has shown that it is preferable"; Crisfield 1983,
+    // p.1270, sets b = 0 following Crisfield 1981) and Bellini & Chulya 1987 (Sec. 3.6,
+    // p.104) recommend cylindrical; against it: Lam & Morley 1992 (p.173,
     // "Many analysts set A0 = 0, BUT WE TAKE A0 = p0'p0/lambda0^2"), Crisfield 1983 ("a
     // variable scaling could be usefully developed for the load term"), Schweizerhof &
     // Wriggers 1986 ("none of the above-mentioned schemes can be recommended as best ... the
     // load term HAS TO BE PRESENT if stiffening structures are analyzed"), and Ritto-Correa &
-    // Camotim 2008 (Sec. 5: "a cylindrical constraint is NOT SUITABLE to compute this kind of
-    // 'unfolded' equilibrium paths"). No surveyed source endorses eq. (11) as a shipped
-    // default either. Several in-tree drivers and XML configs pin Scaling explicitly (both
-    // -1 and 0), so the default has real blast radius: do not flip it without a fresh,
-    // two-sided literature case and the user's sign-off.
+    // Camotim 2008 (Sec. 5.2, p.1366: "a cylindrical constraint is NOT SUITABLE to compute this kind of
+    // 'unfolded' equilibrium paths"). No surveyed source endorses eq. (11) as a default
+    // either. Several in-tree drivers and XML configs pin Scaling explicitly (both
+    // -1 and 0); every caller that does not is affected by a change of the default.
     m_options.addReal("Scaling","Set Scaling factor Phi (-1 = automatic, Lam & Morley 1992; 0 = cylindrical)",-1);
     m_options.addInt ("AngleMethod","Angle determination method: 0 = Previous step; 1 = Previous iteration",angmethod::Step);
-    // BorderedFallback defaults OFF (opt-in). The MECHANISM is sound and stays in the
-    // library, fully gated: the G-A test, and the adversarial re-derivation in
-    // MATH-VERIFICATION-adversarial.md, re-derive every bordered-chart identity on exact
-    // rationals. It is not the default because no in-tree driver pins it, so an ON default
+    m_options.addString("BorderedSolver","Sparse solver for the bordered (n+1)x(n+1) system; must PIVOT (LU or QR)","LU");
+    // BorderedMode defaults "Off" (opt-in). The MECHANISM is sound and stays in the
+    // library, fully gated; its identities are derived in the class documentation (b)-(d)
+    // and pinned by the unit test
+    // crisfield_bordered_chart_equals_the_elimination_away_from_the_fold. It is not the default because no in-tree driver pins it, so an ON default
     // would reach every consumer of this class, the large majority never measured with it on.
     // Turning it ON is a good choice for a caller that hits fold-step failures, but should
     // remain an informed opt-in until the real consumer population has been measured.
     //
-    // DEPRECATED: superseded by the string option
-    // BorderedMode below, which can also select the bordered chart as the PRIMARY corrector
-    // (the references' own practice) rather than only as a fallback. Kept registered and
-    // functional -- removing it would break existing options().setSwitch("BorderedFallback",...)
-    // call sites -- and mapped onto BorderedMode="Fallback" by getOptions() with a
-    // once-per-object warning; see getOptions() for the precedence rule.
-    m_options.addSwitch("BorderedFallback","DEPRECATED, use BorderedMode=\"Fallback\" instead. Retry a NotConverged step with the bordered corrector chart (see gsALMCrisfield)",false);
-    m_options.addString("BorderedSolver","Sparse solver for the bordered (n+1)x(n+1) system; must PIVOT (LU or QR)","LU");
-    // Corrector chart selector -- see the class documentation and step(). "Off" (default) is
-    // today's shipped behaviour, unchanged in every respect. "Fallback" attempts the
-    // elimination first and retries with the bordered chart on failure (today's
-    // BorderedFallback=true). "Primary" attempts the bordered chart FIRST and retries with the
+    // Corrector chart selector -- see the class documentation and step(). "Off" (default)
+    // uses the elimination only. "Fallback" attempts the
+    // elimination first and retries with the bordered chart on failure. "Primary" attempts
+    // the bordered chart FIRST and retries with the
     // elimination -- the references' own practice (AUTO and pde2path both use the bordered
-    // (n+1) solve as THE corrector, not a fallback).
+    // (n+1) solve as THE corrector, not a fallback; AUTO: not verified against the auto-07p
+    // source).
     m_options.addString("BorderedMode","Corrector chart: Off (elimination only), Fallback (elimination, bordered retry), Primary (bordered, elimination retry)","Off");
-    // Seeded here, NOT in initMethods() and NOT in getOptions(): it must survive repeated
-    // getOptions() calls (every gsALMBase::applyOptions() call re-runs getOptions()), so a
-    // caller that calls applyOptions() three times still gets exactly one warning.
-    m_borderedAliasWarned = false;
 }
 
 template <class T>
@@ -98,7 +90,7 @@ void gsALMCrisfield<T>::getOptions()
     m_angleDetermine      = m_options.getInt ("AngleMethod");
 
     // Resolve BorderedMode (string, exact match, case sensitive). An unrecognised literal is
-    // a hard error -- GISMO_ASSERT is compiled out under -O3 -DNDEBUG (see the class C8 note),
+    // a hard error -- GISMO_ASSERT is compiled out under -O3 -DNDEBUG,
     // so this MUST be GISMO_ENSURE.
     const std::string borderedModeStr = m_options.getString("BorderedMode");
     if (borderedModeStr == "Off")
@@ -110,21 +102,6 @@ void gsALMCrisfield<T>::getOptions()
     else
       GISMO_ENSURE(false,"gsALMCrisfield: unknown BorderedMode \""<<borderedModeStr<<"\"; "
                          "expected one of \"Off\", \"Fallback\", \"Primary\".");
-
-    // Deprecated alias: BorderedFallback=true maps onto BorderedMode="Fallback", but ONLY
-    // when BorderedMode itself was left at "Off" -- an explicitly non-"Off" BorderedMode
-    // WINS over the alias, so a caller migrating to the new option is never silently
-    // downgraded. Warn once per solver object (m_borderedAliasWarned, seeded in
-    // defaultOptions() so it survives repeated getOptions() calls).
-    if (m_borderedMode == borderedmode::Off && m_options.getSwitch("BorderedFallback"))
-    {
-      m_borderedMode = borderedmode::Fallback;
-      if (!m_borderedAliasWarned)
-      {
-        gsWarn<<"gsALMCrisfield: option BorderedFallback is DEPRECATED; use BorderedMode=\"Fallback\". Mapping it for this run.\n";
-        m_borderedAliasWarned = true;
-      }
-    }
 
     // The solver object is built lazily and then CACHED, so a mid-analysis change of the
     // option would otherwise be silently ignored forever. Release it when the name moves.
@@ -154,7 +131,8 @@ void gsALMCrisfield<T>::initMethods()
   // poisoned for the same reason as the two above; the counter is cumulative and starts at 0.
   m_chartCosine       = std::numeric_limits<T>::quiet_NaN();
   m_chartReborderings = 0;
-  // ⚠ OURS AND UNSOURCED -- the two thresholds are documented at their declaration.
+  // ⚠ Home-made engineering constant: OURS AND UNSOURCED -- the two thresholds are documented
+  // at their declaration.
   m_chartCosTol       = 1e-6;
   m_chartRankTol      = 1e-10;
 }
@@ -249,7 +227,8 @@ void gsALMCrisfield<T>::predictor()
     m_note+= "predictor\t";
     // Constraint-metric scaling: frozen step forcing (see gsALMBase::stepForcing).
     // MUST be computed BEFORE the predictor length below, which is the positive root of
-    // |DeltaU|^2 + A0*DeltaLambda^2 = ds^2 and therefore depends on A0 = phi^2 ||f||^2
+    // |DeltaU|^2 + A0*DeltaLambda^2 = ds^2 (A0 is the constraint scalar of Lam & Morley 1992
+    // eq. (10), p.173) and therefore depends on A0 = phi^2 ||f||^2
     // (Ritto-Correa & Camotim 2008, eqs. (16)/(21): DeltaLambda_P = +-L/sqrt(a^Q.a^Q + psi^2)).
     // Specialising that root to A0 = |delta_u_t|^2 -- i.e. to the automatic phi set two
     // lines below it -- would violate the constraint by
@@ -288,8 +267,8 @@ void gsALMCrisfield<T>::predictor()
     // The automatic phi implements Lam & Morley 1992's TWO-formula prescription, in their
     // own order of precedence:
     //
-    //   A0 = p0'p0 / lambda0^2      eq. (11)   -- normally, at the last converged point
-    //   A0 = delta_q' delta_q       eq. (22)   -- at the exception, where (11) is undefined
+    //   A0 = p0'p0 / lambda0^2      eq. (11), p.173 -- normally, at the last converged point
+    //   A0 = delta_q' delta_q       eq. (22), p.175 -- at the exception, where (11) is undefined
     //
     // In our symbols A0 = phi^2 ||f||^2, so eq. (11) is phi = |U|/(|Lambda| ||f||) and
     // eq. (22) is phi = |delta_u_t|/||f|| -- the very formula the fresh-start branch above
@@ -301,8 +280,9 @@ void gsALMCrisfield<T>::predictor()
     // WHY eq. (22) MUST NOT BE USED AWAY FROM THE EXCEPTION. It makes A0 = |K^-1 f|^2,
     // which diverges at a LIMIT POINT -- Ritto-Correa & Camotim 2008, footnote 3, p.1356
     // ("the norm of t^Q ... tend[s] to infinity as one approaches a limit point where the
-    // slope is exactly zero"), where psi^2 (= A0) is a fixed analysis PARAMETER, never a
-    // state function. Measured on the 2-DOF fold fixture at ds = 0.05: with eq. (22)
+    // slope is exactly zero"). In that paper psi^2 (= A0) is a user-chosen scaling constant
+    // (below eq. (9), p.1355; Sec. 5, Table 2); that it is never a state function is our own
+    // inference, not stated there. Measured on the 2-DOF fold fixture at ds = 0.05: with eq. (22)
     // applied everywhere, A0 grows 3.1 -> 8.5 -> 26.8 -> 75.6
     // over steps 20..26 where eq. (11) stays at 0.70 -> 0.85 -> 0.92; at the state step 27
     // starts from (u1 = 0.984759, K11 = 2-2*u1 = 0.0305) it is A0 = 1076 against 0.970, and
@@ -311,8 +291,8 @@ void gsALMCrisfield<T>::predictor()
     // die at step 27, max u1 = 0.985 < 1.05, at all three load scales. Eq. (11) never
     // touches K, so it is finite exactly where eq. (22) is not.
     //
-    // ***OUR EXTENSION, NOT THE PAPER'S***. Lam & Morley except only THE ORIGIN
-    // {p0 = lambda0 = 0}, and there eq. (22) genuinely is eq. (11)'s removable-singularity
+    // Home-made convention: ***OUR EXTENSION, NOT THE PAPER'S***. Lam & Morley except only
+    // THE ORIGIN {p0 = lambda0 = 0}, and there eq. (22) genuinely is eq. (11)'s removable-singularity
     // limit, because their eq. (21) assumes p0 is small. At a zero-load crossing at FINITE
     // displacement (lambda0 = 0, p0 != 0) that assumption fails: eq. (11) really does
     // diverge, and eq. (22) is NOT its limit. NO SURVEYED SOURCE COVERS THAT POINT. We
@@ -337,7 +317,7 @@ void gsALMCrisfield<T>::predictor()
       const T sec   = m_U.dot(m_U) / denom;           // Lam & Morley 1992, eq. (11)
       if (denom > 0 && math::isfinite(sec))
         m_phi = math::pow(sec,0.5);
-      else                                            // Lam & Morley 1992, eq. (22)
+      else                                            // Lam & Morley 1992, eq. (22), p.175
       {
         m_phi = math::pow( m_deltaUt.dot(m_deltaUt) / ff, 0.5);
         if (!math::isfinite(m_phi))
@@ -416,7 +396,7 @@ void gsALMCrisfield<T>::computeLambdasSimple() //Ritto-Corrêa et al. 2008
 {
   // Constraint metric: frozen step forcing, so that the quadratic constraint solved for
   // delta_lambda is the SAME surface in every corrector iteration of this step.
-  T A0 = math::pow(m_phi,2)* this->stepForcing().dot(this->stepForcing()); // see Lam & Morley 1992, eq. (11)
+  T A0 = math::pow(m_phi,2)* this->stepForcing().dot(this->stepForcing());
 
   m_a0 = m_deltaUt.dot(m_deltaUt) + A0;
   m_b0 = 2*( m_deltaUt.dot(m_DeltaU) + m_DeltaL * A0 );
@@ -446,7 +426,8 @@ void gsALMCrisfield<T>::computeLambdasEta()
   // m_deltaLs[0] = (-m_alpha2 + math::sqrt(m_discriminant))/(2*m_alpha1);
   // m_deltaLs[1] = (-m_alpha2 - math::sqrt(m_discriminant))/(2*m_alpha1);
 
-  // Zhou 1995
+  // Zhou & Murray 1995, eq. (21) beta_max = min(1, beta_2), p.753; that beta = beta_2 gives a
+  // double root is our reading (not stated in the paper)
   m_deltaLs[0] = (-m_alpha2 )/(2*m_alpha1);
   m_deltaLs[1] = (-m_alpha2 )/(2*m_alpha1);
 }
@@ -471,7 +452,9 @@ void gsALMCrisfield<T>::computeLambdasModified()
     T eta2 = std::max(etas[0],etas[1]);
     if (m_verbose) {gsInfo<<"eta 1 = "<<eta1<<"\t eta2 = "<<eta2<<"\n";}
 
-    // Approach of Zhou 1995
+    // Approach of Zhou & Murray 1995, eq. (21) beta_max = min(1, beta_2), p.753. The
+    // "eta <= 0.5 -> halve" rule below is not Zhou's: Zhou reduces the reference arc length
+    // by 0.3-0.5 on non-convergence (p.753).
     // m_eta = std::min(1.0,eta2);
     // if (m_eta <= 0)
     //   gsInfo<<"Warning: both etas are non-positive!\n";
@@ -481,7 +464,7 @@ void gsALMCrisfield<T>::computeLambdasModified()
     //   m_arcLength=m_arcLength/2.;
     // }
 
-    // Approach of Lam & Morley 1992
+    // Approach of Lam & Morley 1992 (eqs. (28a)-(28e), pp.176-177)
     T xi = 0.05*abs(eta2-eta1);
     if (eta2<1.0)
       m_eta = eta2-xi;
@@ -516,7 +499,7 @@ void gsALMCrisfield<T>::computeLambdasComplex()
   // in Lcr must come from that single source, otherwise Lcr is no longer a load factor
   // with respect to the reference load used by A0.
   const gsVector<T> & Fref = this->stepForcing();
-  T A0 = math::pow(m_phi,2)* Fref.dot(Fref); // see Lam & Morley 1992, eq. (11)
+  T A0 = math::pow(m_phi,2)* Fref.dot(Fref);
   gsVector<T> DeltaUcr = m_DeltaU + m_deltaUbar;
 
   // Internal force AT Lam's trial point U + DeltaU_cr, recovered from the residual:
@@ -605,7 +588,7 @@ void gsALMCrisfield<T>::computeLambdaMU()
 {
     // Constraint metric: frozen step forcing (see gsALMBase::stepForcing). Called from
     // the predictors, i.e. at the very state the freeze was taken at.
-    T A0 = math::pow(m_phi,2)* this->stepForcing().dot(this->stepForcing()); // see Lam & Morley 1992, eq. (11)
+    T A0 = math::pow(m_phi,2)* this->stepForcing().dot(this->stepForcing());
     index_t dir = sign(m_DeltaUold.dot(m_deltaUt) + A0*m_DeltaLold); // Feng et al. 1995 with H = psi^2 * I
     T denum = ( math::pow( m_deltaUt.dot(m_deltaUt) + A0 ,0.5) ); // Feng et al. 1995 with H = psi^2 * I
 
@@ -641,7 +624,7 @@ void gsALMCrisfield<T>::computeLambdaDOT()
     // up and the corrector selects the root that stalls the step -- the step then fails
     // outright rather than converging (the failure mode is NOT a silent retrace).
     // Frozen step forcing, as everywhere else in this metric (gsALMBase::stepForcing).
-    const T A0 = math::pow(m_phi,2)* this->stepForcing().dot(this->stepForcing()); // see Lam & Morley 1992, eq. (11)
+    const T A0 = math::pow(m_phi,2)* this->stepForcing().dot(this->stepForcing());
     T DOT1,DOT2;
     DOT1 = m_deltaLs[0]*(m_DeltaUold.dot(m_deltaUt) + A0*m_DeltaLold);
     DOT2 = m_deltaLs[1]*(m_DeltaUold.dot(m_deltaUt) + A0*m_DeltaLold);
@@ -663,7 +646,7 @@ void gsALMCrisfield<T>::computeLambdaDOT()
     }
 
     // ---------------------------------------------------------------------------------
-    // // Method by Crisfield 1981
+    // // Method by Crisfield 1981, eqs (12)-(13) p. 57; (12) uses the previous-iteration increment, so the reference vector here equals it only for AngleMethod = Iteration; the both-negative branch is ours.
     // T DOT1,DOT2;
     // DOT1 = (m_DeltaUold+deltaU1).dot(m_DeltaUold);
     // DOT2 = (m_DeltaUold+deltaU2).dot(m_DeltaUold);
@@ -735,7 +718,7 @@ void gsALMCrisfield<T>::_borderedSolve()
 {
   // Constraint metric: frozen step forcing, exactly as computeLambdasSimple() uses it.
   const gsVector<T> & Fstep = this->stepForcing();
-  const T A0 = math::pow(m_phi,2) * Fstep.dot(Fstep); // see Lam & Morley 1992, eq. (11)
+  const T A0 = math::pow(m_phi,2) * Fstep.dot(Fstep);
 
   // f AT THE CURRENT ITERATE, i.e. the very right-hand side computeUt() would have used
   // (see gsALMBase::computeUt()): the bordered chart must border the same operator the
@@ -767,7 +750,7 @@ void gsALMCrisfield<T>::_borderedSolve()
   }
 
   // ------------------------------------------------------------------------------------
-  // (h) THE TRANSVERSALITY GUARD. Riks 1984 eq. (2.31): J = (D/lambda')(n^t.x') with
+  // (h) THE TRANSVERSALITY GUARD. Riks 1984 eq. (2.31), p.228: J = (D/lambda')(n^t.x') with
   // D = det K. Our b0 = w.delta_u_t + gamma IS his (n^t.x') and det B = det(K)*b0, so with
   // K nonsingular the chart degenerates exactly at b0 = 0 -- a TURNING POINT WITH RESPECT
   // TO THE BORDERING DIRECTION, i.e. a property of the chart and not of the path. The test
@@ -777,19 +760,21 @@ void gsALMCrisfield<T>::_borderedSolve()
   if (m_chartCosine >= m_chartCosTol)
     return;                            // the ordinary path: not one further line executes
 
-  // Riks's own split, which a bare |b0| test CANNOT make: (2.20a) is "G singular, G* full
-  // rank" -- incompatible equations, a removable CHART artifact -- while (2.20b) is "a rank
+  // Riks's own split, which a bare |b0| test CANNOT make: (2.20a) is the case in which
+  // equations (2.18) are incompatible (p.228) -- G singular and, as a consequence, G* of
+  // full rank -- a removable CHART artifact -- while (2.20b) is "a rank
   // deficiency of at least 1 for BOTH G and G*", which "indicates the existence of multiple
   // solutions x' of (2.18) and thus the manifestation of BIFURCATIONS of the solution
-  // curve". His summary (2.29) supplies the discriminator: at a limit point J != 0 with
-  // D = 0, so b0 != 0 there; b0 ~ 0 TOGETHER with a rank-deficient K is the bifurcation
-  // signature.
+  // curve". The summary on p.228 supplies the discriminator: limit point (item 1,
+  // un-numbered: J != 0, D = 0, lambda' = 0), so b0 != 0 there; bifurcation point (item 2,
+  // eq. (2.29): J = 0, D_alpha = 0 for all alpha); b0 ~ 0 TOGETHER with a rank-deficient K
+  // is the bifurcation signature.
   //
   // ORDER MATTERS, and not for tidiness. Riks's own remedy is the first half of the test --
   // "in principle, it [case (2.20a)] can always be avoided if we take another f*_{N+1} so
   // that n* != n" -- so the guard RE-BORDERS FIRST, with a GENERIC direction (Govaerts 2000,
-  // Prop. 3.2.1: "a generic choice of B, C, D will do ... could be generated by a random
-  // number generator"; his optimal, kernel-based choice is the recorded improvement, and it
+  // Prop. 3.2.1 and the remark after it, p.51: "a generic choice of B, C, D will do ...
+  // could be generated by a random number generator"; his optimal, kernel-based choice is the recorded improvement, and it
   // would need gsALMBase::m_V, which is sized only inside _computeCriticalMode and is stale
   // or empty on this path). The re-bordered chart spans the SAME affine solution set: the top
   // block K deltaU - deltaLambda f = -r is untouched, so (p,q) is another point of it and
@@ -824,15 +809,16 @@ void gsALMCrisfield<T>::_borderedSolve()
   const T    cos2 = ok ? this->_chartTransversality(du,dl,A0) : (T)0;
   if (!(cos2 >= m_chartCosTol))
   {
-    // A generic bordering is transversal with probability one (Govaerts 2000, Prop. 3.2.1),
+    // A generic bordering is transversal with probability one (our reading of the remark
+    // after Govaerts 2000, Prop. 3.2.1, p.51),
     // so this is evidence that the degeneracy is NOT removable by re-bordering: G* is rank
     // deficient too, which is Riks's (2.20b) reached through his own remedy. Report; do not
     // classify further, and do not continue on a chart known to be degenerate.
     gsWarn<<"gsALMCrisfield: the bordered chart is degenerate (transversality cosine "
           <<m_chartCosine<<" < "<<m_chartCosTol<<") and a GENERIC re-bordering does not "
           <<"remove it (cosine "<<cos2<<", factorization "<<(ok?"ok":"failed")<<"). Since a "
-          <<"generic bordering is transversal with probability one (Govaerts 2000, Prop. "
-          <<"3.2.1), the degeneracy is not a chart artifact; this is Riks 1984 case (2.20b), "
+          <<"generic bordering is transversal with probability one (our reading of the remark after "
+          <<"Govaerts 2000, Prop. 3.2.1, p.51), the degeneracy is not a chart artifact; this is Riks 1984 case (2.20b), "
           <<"i.e. a candidate BIFURCATION. Use computeSingularPoint()/switchBranch() at this "
           <<"state. Reporting the step as not converged.\n";
     throw 1;
@@ -939,8 +925,8 @@ T gsALMCrisfield<T>::_chartTransversality(const gsVector<T> & du, const T dl,
   // |<d,x'>_A| / (||d||_A ||x'||_A), the cosine Riks's (n^t.x') = 0 sets to zero, in the
   // constraint metric <(a,alpha),(b,beta)>_A = a.b + A0*alpha*beta -- the metric in which
   // the corrector's own quadratic is written, hence the one that makes this dimensionless
-  // (a Euclidean cosine would add a displacement to a bare load factor; see (h) and the C1
-  // precedent at gsALMBase::_testSingularPoint).
+  // (a Euclidean cosine would add a displacement to a bare load factor; see (h) and
+  // gsALMBase::_testSingularPoint).
   //
   // The numerator is IDENTICALLY 1: the last row of B reads w.p_t + gamma*q_t = 1, which is
   // <d,(p_t,q_t)>_A for the direction d whose metric dual (d_u, A0*d_lambda) is that row.
@@ -976,7 +962,7 @@ void gsALMCrisfield<T>::_chartSingularityProbe(const gsVector<T> & f, T & rank, 
   // A GENERIC right-hand side, from the fixed-seed LCG of gsALMBase::_computeCriticalMode
   // (Numerical Recipes constants; unsigned arithmetic is exactly modular and the map to
   // [-1/2,1/2) uses only powers of two, so this is bit-reproducible run to run and machine
-  // to machine). Generic and not e0/ones for the reason finding m8 established there: a
+  // to machine). Generic and not e0/ones, as there: a
   // structured probe can be exactly orthogonal to the very mode it must excite.
   unsigned seed = 2463534242u;
   for (index_t i = 0; i != n; ++i)
@@ -1032,8 +1018,8 @@ template <class T>
 void gsALMCrisfield<T>::_genericBorderDirection(gsVector<T> & du, T & dl, const T scaleA,
                                                 const T A0) const
 {
-  // Govaerts 2000, Prop. 3.2.1: "a generic choice of B, C, D will do ... could be generated
-  // by a random number generator". Same fixed-seed LCG as above and as
+  // Govaerts 2000, Prop. 3.2.1 and the remark after it, p.51: "a generic choice of B, C, D
+  // will do ... could be generated by a random number generator". Same fixed-seed LCG as above and as
   // gsALMBase::_computeCriticalMode, with a DIFFERENT seed so that the direction is
   // independent of the probe vector; re-seeded on entry, so the re-bordering is a pure
   // function of the state and a restart reproduces it bit for bit.
@@ -1064,7 +1050,7 @@ template <class T>
 void gsALMCrisfield<T>::_computeLambdasBordered()
 {
   const gsVector<T> & Fstep = this->stepForcing();
-  const T A0 = math::pow(m_phi,2)* Fstep.dot(Fstep); // see Lam & Morley 1992, eq. (11)
+  const T A0 = math::pow(m_phi,2)* Fstep.dot(Fstep);
 
   // (c) THE COEFFICIENT MAP -- computeLambdasSimple()'s six coefficients, TERM FOR TERM in
   // the same order, under (delta_u_t,1) -> (p_t,q_t) and (u_bar,0) -> (p,q). Note that a0
@@ -1088,8 +1074,7 @@ void gsALMCrisfield<T>::_computeLambdasBordered()
   // unreachable while B is nonsingular and f != 0: B[p_t;q_t] = [0;1] then forces
   // (p_t,q_t) != 0, and p_t = 0 would give q_t f = 0 hence q_t = 0. It CAN vanish in the
   // doubly degenerate case A0 = 0 AND f = 0, where the elimination divides by zero in
-  // exactly the same way (its a0 = |delta_u_t|^2 + A0 = 0) -- pre-existing, but guarded
-  // rather than inherited.
+  // exactly the same way (its a0 = |delta_u_t|^2 + A0 = 0) -- guarded here, although the elimination is not.
   if (!(m_alpha1 != (T)0))
   {
     gsWarn<<"gsALMCrisfield: the bordered constraint quadratic is degenerate (a0 = 0, i.e. "
@@ -1113,11 +1098,11 @@ void gsALMCrisfield<T>::_computeLambdasBordered()
     // INVARIANT (c): D_t(eta) = q_t^2 D_lambda(eta) as POLYNOMIALS in eta, so
     // computeLambdasModified()'s three coefficients all scale by q_t^2 and its eta roots,
     // its -alpha2/alpha1 comparisons and its four option branches are bit-identically the
-    // same decisions. It therefore needs -- and gets -- no change.
+    // same decisions. It therefore needs no bordered variant.
     computeLambdasModified();
     if ((m_discriminant >= 0) && m_eta > 0.05)
     {
-      // computeLambdasEta()'s double root (Zhou 1995), in t. Invariant for the same reason:
+      // computeLambdasEta()'s double root (Zhou & Murray 1995, eq. (21), p.753), in t. Invariant for the same reason:
       // -alpha2/(2 alpha1) mapped through delta_lambda = eta*q + t*q_t is the same
       // delta_lambda the elimination's computeLambdasEta() returns. Written out here only
       // because m_deltaLs must hold delta_lambda and not t (see below).
@@ -1182,19 +1167,20 @@ void gsALMCrisfield<T>::_computeLambdasBordered()
 template <class T>
 gsStatus gsALMCrisfield<T>::step()
 {
-  // "Off" -- today's shipped behaviour, unchanged in every respect: no retry, no snapshot, and
+  // "Off" -- gsALMBase::step() alone: no retry, no snapshot, and
   // m_useBordered is NOT touched here (getOptions() already re-asserts it false on every
   // applyOptions() call), which is what lets the forceBordered white-box idiom of the unit
-  // tests keep working. Return BEFORE anything else happens, so a diff reader can see that no
-  // new code executes on this path.
+  // tests keep working. Return BEFORE anything else happens, so that no
+  // bordered code executes on this path.
   if (m_borderedMode == borderedmode::Off)
     return Base::step();
 
   const bool primary = (m_borderedMode == borderedmode::Primary);
 
   // Attempt 1: "Primary" starts on the bordered chart (the references' own practice -- both
-  // AUTO and pde2path use the bordered (n+1) solve as THE corrector, see the class-doc
-  // heading); "Fallback" starts on the elimination, exactly like today.
+  // AUTO and pde2path use the bordered (n+1) solve as THE corrector (AUTO: not verified
+  // against the auto-07p source), see the class-doc
+  // heading); "Fallback" starts on the elimination, exactly as gsALMBase::step() does.
   if (primary)
     m_note += "\tbordered";
   m_useBordered = primary;
@@ -1204,18 +1190,16 @@ gsStatus gsALMCrisfield<T>::step()
   if (st == gsStatus::Success)
     return st;
 
-  // W3 -- the widened retry gate. Was `st != gsStatus::NotConverged`; a failed factorization
-  // at a near-singular CORRECTOR iterate (quasiNewtonIteration()) is exactly the case the
-  // bordered chart exists for (audit B.6: "a failed factorization at a near-singular tangent
-  // -- the case the chart exists for -- never reaches the retry"), and NotConverged alone
-  // never reached it: predictor() factorizes K on BOTH charts regardless of BorderedMode
-  // (unchanged, out of scope, see the class C4 note), so a tangent that is already singular
-  // at the step's SEED state is still not rescuable here; the corrector-iterate case is, and
-  // that is the case that throws 3 -> SolverError instead of 1 -> NotConverged.
+  // The retry gate: a failed factorization at a near-singular CORRECTOR iterate
+  // (quasiNewtonIteration()) is exactly the case the bordered chart exists for, and it throws
+  // 3 -> SolverError rather than 1 -> NotConverged, so both statuses are retried.
+  // predictor() factorizes K on BOTH charts regardless of BorderedMode, so a tangent that is
+  // already singular at the step's SEED state is not rescuable here; the corrector-iterate
+  // case is.
   if (!(st == gsStatus::NotConverged || st == gsStatus::SolverError))
     return st;
 
-  // I5 -- a failed retry must leave no trace.
+  // A failed retry must leave no trace.
   const gsVector<T> DeltaUold_s     = m_DeltaUold;
   const T           DeltaLold_s     = m_DeltaLold;
   const T           arcLength_s     = m_arcLength;
@@ -1225,10 +1209,10 @@ gsStatus gsALMCrisfield<T>::step()
   const T           phi_s           = m_phi;
   const gsVector<T> U_s             = m_U;
   const T           L_s             = m_L;
-  // gsALMBase::_step() calls computeStability(false) inside EVERY corrector iteration
-  // (gsALMBase.hpp:454), so a failed attempt 2 really does overwrite these, and the restore
-  // is observable, not decorative. All FOUR must be carried: m_stability is derived from
-  // m_indicator in the SAME call (gsALMBase.hpp:875-880, m_stability = this->stability()), so
+  // gsALMBase::_step() calls computeStability(false) inside EVERY corrector iteration, so a
+  // failed attempt 2 really does overwrite these, and the restore is observable, not
+  // decorative. All FOUR must be carried: m_stability is derived from m_indicator in the
+  // SAME call (gsALMBase::_computeStability(), m_stability = this->stability()), so
   // restoring the other three without it would leave the pair mutually inconsistent -- worse
   // than merely stale.
   const index_t     negatives_s     = m_negatives;

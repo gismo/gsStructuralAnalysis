@@ -25,13 +25,15 @@ namespace gismo
 
     \c BorderedMode selects, at RUNTIME, which corrector chart \a step() uses and in which
     order: \c "Off" (default) never touches the bordered chart; \c "Fallback" attempts the
-    elimination first and retries with the bordered chart on failure; \c "Primary" attempts
+    elimination first and retries with the bordered chart on failure (home-made: none of
+    BifurcationKit, LOCA, pde2path or pynct switches corrector chart on failure; they shrink
+    the step or refine with the same solver); \c "Primary" attempts
     the bordered chart first (the references' own practice -- both AUTO and pde2path use the
-    bordered (n+1) solve as THE corrector, not a fallback) and retries with the elimination.
-    The old switch \c BorderedFallback is a DEPRECATED ALIAS for \c BorderedMode="Fallback",
-    kept working and warning once per solver object; see \a getOptions().
+    bordered (n+1) solve as THE corrector, not a fallback; AUTO: not verified against the
+    auto-07p source) and retries with the elimination.
 
-    (a) WHY. Near a fold the corrector's failure is a CANCELLATION failure of the
+    (a) WHY. Home-made (derived below): the cancellation analysis; the figures are measurements.
+    Near a fold the corrector's failure is a CANCELLATION failure of the
     \f$\delta u_t/\bar{u}\f$ ELIMINATION, and NOT a singular-matrix failure. Measured on the
     2-DOF fold fixture F at \c Scaling=0 and \f$ds=0.05\f$, where the predictor of step 19
     lands on \f$u_1 = 1+2.2\cdot10^{-16}\f$, i.e. \f$K = \mathrm{diag}(-4.4\cdot10^{-16},1)\f$:
@@ -52,6 +54,7 @@ namespace gismo
     printed digits) until \c MaxIter is exhausted. By contrast, the bordered matrix \a B
     below is NONSINGULAR at exactly that point -- with \f$K=\mathrm{diag}(0,1)\f$,
     \f$f\notin\mathrm{range}(K)\f$ and border row \f$w = 2\Delta U\f$, \a B has full rank.
+    No source states this cancellation.
 
     (b) WHAT IT IS. An EXACT CHANGE OF BASIS of the same affine solution set of the
     underdetermined \f$K\,\delta U - \delta\Lambda f = -r\f$, not an inexact-Newton
@@ -70,8 +73,8 @@ namespace gismo
     cancels.
 
     (c) THE COEFFICIENT MAP is term-for-term (see \a _computeLambdasBordered), and
-    \a computeLambdasModified() and \a computeLambdasEta() are INVARIANT and deliberately
-    left unchanged: the \a t-quadratic is the \f$\delta\Lambda\f$-quadratic composed with the
+    \a computeLambdasModified() and \a computeLambdasEta() are INVARIANT and need no
+    bordered variant: the \a t-quadratic is the \f$\delta\Lambda\f$-quadratic composed with the
     affine map \f$\delta\Lambda=\eta q+t q_t\f$, hence \f$D_t = q_t^2 D_\Lambda\f$ as
     polynomials in \f$\eta\f$ -- the sign of the discriminant, the \f$\eta\f$ roots and
     \f$-\alpha_2/\alpha_1\f$ are the SAME decisions.
@@ -90,9 +93,9 @@ namespace gismo
     reported status so attempt 2 can never be worse than attempt 1.
 
     (f) THE OPTION IS OPT-IN: \c BorderedMode DEFAULTS \c "Off", and \a defaultOptions() is
-    the authority on that literal -- read it there, not this sentence. The shipped pair is
+    the authority on that literal -- read it there, not this sentence. The default pair is
     \c Scaling=-1 with \c BorderedMode="Off" (see \a defaultOptions() for the configuration
-    this guards against). Turning it ON (\c "Fallback" or \c "Primary") remains a good idea for a caller
+    this guards against). Turning it ON (\c "Fallback" or \c "Primary") is a good choice for a caller
     that hits fold-step failures. \c "Fallback" attempts the elimination first and retries
     with the bordered chart only after the elimination fails; \c "Primary" attempts the
     bordered chart FIRST and retries with the elimination -- the references' own practice,
@@ -100,11 +103,8 @@ namespace gismo
     \c SolverError even though the bordered chart itself never does (e); \a step() clamps the
     reported status to attempt 1's own status either way, so this asymmetry is invisible to
     the caller.
-    The deprecated switch \c BorderedFallback remains registered and, when \c BorderedMode is
-    left at \c "Off", is mapped onto \c "Fallback" with a once-per-object warning; an
-    explicitly non-\c "Off" \c BorderedMode always wins over the alias (see \a getOptions()).
     The trigger for the ONE retry is a step-level failure -- \c NotConverged or
-    \c SolverError, see \a step() -- so no new code runs on any path that succeeds under
+    \c SolverError, see \a step() -- so no bordered code runs on any path that succeeds under
     \c "Off". \c BorderedMode != "Off" is NOT bit-neutral on runs that DO fail steps, and
     that is deliberate: it replaces a halving with a successful retry wherever the bordered
     chart resolves the failure the elimination could not (see (a)).
@@ -113,8 +113,8 @@ namespace gismo
     the null space is 2-dimensional and \a B is singular for EVERY \a w; that case belongs to
     \a gsALMBase::_extendedSystemSolve, and here it correctly fails as \c NotConverged. The
     three sibling solvers \a gsALMRiks, \a gsALMConsistentCrisfield and \a gsALMLoadControl
-    carry the identical elimination and the identical exposure and are
-    deliberately untouched. The complex-root fallback \a computeLambdasComplex() is not
+    carry the identical elimination and the identical exposure and have no bordered
+    chart. The complex-root fallback \a computeLambdasComplex() is not
     re-derived in the bordered chart: it is guarded by a warn+throw, on the measured evidence
     that it does not fire anywhere on the step-19 trace at any of the three load scales.
 
@@ -123,7 +123,8 @@ namespace gismo
     when \f$b_0 := w^T\delta u_t+\gamma\f$ vanishes: \f$b_0\f$ is the SCHUR COMPLEMENT of
     \a K in \a B, hence \f$\det B = \det(K)\,b_0\f$, and with \a K nonsingular \a B is
     singular \b iff \f$b_0=0\f$. This is exactly the case (2.20a)/(2.20b) split of
-    Riks, E. (1984), CMAME 47, p. 228, whose eq. (2.31) reads
+    Riks, E. (1984), CMAME 47 ((2.20a/b) are printed on p. 226 and discussed on p. 228),
+    whose eq. (2.31), p. 228, reads
     \f$J = (D/\lambda')(n^t\cdot x')\f$ with \f$D=\det K\f$: our \f$b_0\f$ IS his
     \f$(n^t\cdot x')\f$, our \a w his \a n, our \f$\det B\f$ his \a J. MEASURED:
     \f$K=I_2\f$, \f$f=(1,0)\f$ and a corrector state \f$\Delta U=(1.4\cdot10^{-9},0.13)\f$
@@ -138,17 +139,21 @@ namespace gismo
       \f$\langle d,(p_t,q_t)\rangle_A = 1\f$ identically, that cosine is
       \f$1/(\|d\|_A\,\|(p_t,q_t)\|_A)\f$ -- see \a _chartTransversality: no cancellation,
       no division by the vanishing quantity, and NO second copy of \f$b_0\f$.
-    - DISTINGUISH Riks's (2.20a) (\a G singular, \a G* full rank -- a CHART artifact,
+    - DISTINGUISH Riks's (2.20a) (equations (2.18) are incompatible, p. 228; as a
+      consequence \a G is singular and \a G* has full rank -- a CHART artifact,
       \a removable) from (2.20b) (\a G and \a G* both rank deficient -- a BIFURCATION,
-      which a "re-border and continue" would silently walk past). His summary (2.29) is
-      the discriminator: \f$b_0\neq0\f$ at a limit point, so \f$b_0\approx0\f$ TOGETHER
+      which a "re-border and continue" would silently walk past). The summary on p. 228 is
+      the discriminator: at a limit point (item 1, un-numbered: \f$J\neq0\f$, \f$D=0\f$,
+      \f$\lambda'=0\f$) \f$b_0\neq0\f$, while a bifurcation point is item 2, eq. (2.29):
+      \f$J=0\f$, \f$D_\alpha=0\f$ for all \f$\alpha\f$; so \f$b_0\approx0\f$ TOGETHER
       with a rank-deficient \a K is the bifurcation signature. THREE tests, in this order:
       -# RE-BORDER, which is Riks's own remedy -- "it can always be avoided if we take
          another \f$f^*_{N+1}\f$ so that \f$n^*\neq n\f$" -- and therefore also his own
          TEST: a GENERIC bordering is transversal with probability one (Govaerts, W. J. F.
          (2000), \a Numerical \a Methods \a for \a Bifurcations \a of \a Dynamical
-         \a Equilibria, SIAM, Prop. 3.2.1 p. 51: "a generic choice of B, C, D will do ...
-         could be generated by a random number generator"), so a degeneracy that SURVIVES
+         \a Equilibria, SIAM, Prop. 3.2.1 and the remark after it, p. 51: "a generic choice
+         of B, C, D will do ... could be generated by a random number generator";
+         "transversal with probability one" is our reading of that remark), so a degeneracy that SURVIVES
          it is not a chart artifact. Deterministic: the fixed-seed LCG of
          \a gsALMBase::_computeCriticalMode -- see \a _genericBorderDirection.
       -# Is \a K numerically RANK DEFICIENT (Riks's \f$D=0\f$)? \a _chartSingularityProbe,
@@ -162,14 +167,15 @@ namespace gismo
       the SAME affine solution set. Every other outcome warns and \c throw 1, i.e. reports
       the step rather than handing back a chart it cannot compute in.
     - WHY MONITOR AT ALL is Govaerts, W. (1991), SIAM J. Matrix Anal. Appl. 12(3),
-      469-483, Prop. 3.1 / Cor. 3.2: the bordered solve's accuracy is governed by
+      469-483, Cor. 3.2, p. 475 (the \f$\kappa(M)\f$ bound on the y-component; Prop. 3.1 is
+      the backward-error statement it rests on): the bordered solve's accuracy is governed by
       \f$\kappa(M)\f$ of the BORDERED matrix. ⚠ Note the orientation: that paper's setting
       is \a K nearly singular with \a M well conditioned -- the ordinary fold, our (b).
       The case here is the COMPLEMENTARY one, \a K perfectly conditioned and \a M singular
       through \f$b_0\to0\f$, which it does not study; what it supplies is the criterion.
-    - ⚠ THE TWO NUMERICAL THRESHOLDS ARE OURS AND UNSOURCED. Riks's condition is exact
-      (\f$=0\f$) and Govaerts's criterion is \f$\kappa(M)\f$; no surveyed source gives a
-      cutoff. See \a m_chartCosTol / \a m_chartRankTol.
+    - ⚠ Home-made engineering constant: THE TWO NUMERICAL THRESHOLDS ARE OURS AND UNSOURCED.
+      Riks's condition is exact (\f$=0\f$) and Govaerts's criterion is \f$\kappa(M)\f$; no
+      surveyed source gives a cutoff. See \a m_chartCosTol / \a m_chartRankTol.
 
     \tparam T coefficient type
 
@@ -196,18 +202,16 @@ public:
      * \c BorderedMode (default \c "Off", see \a defaultOptions()) selects which chart attempt
      * 1 uses and whether there is an attempt 2 at all:
      * - \c "Off" -- attempt 1 is \a gsALMBase::step() verbatim, using the elimination chart,
-     *   and \a step() returns immediately: no snapshot, no retry, no new code on any path
-     *   (bit-neutral by construction).
+     *   and \a step() returns immediately: no snapshot, no retry, no bordered code on any path.
      * - \c "Fallback" -- attempt 1 is the elimination; if it fails (see the gate below),
      *   attempt 2 retries once with the bordered chart documented on this class.
      * - \c "Primary" -- attempt 1 is the BORDERED chart (the references' own practice, see
      *   the class-doc heading); if it fails, attempt 2 retries once with the elimination.
      *
      * The retry gate is \c (st == gsStatus::NotConverged || st == gsStatus::SolverError):
-     * widened past \c NotConverged alone because a failed factorization at a near-singular
-     * corrector-iterate tangent is exactly the case the bordered chart exists for (audit
-     * B.6), and today's elimination-only path never reaches a retry for it. \a predictor()
-     * factorizes \a K on BOTH charts regardless of \c BorderedMode (unchanged, out of scope),
+     * a failed factorization at a near-singular corrector-iterate tangent is exactly the
+     * case the bordered chart exists for, and it surfaces as \c SolverError. \a predictor()
+     * factorizes \a K on BOTH charts regardless of \c BorderedMode,
      * so a tangent that is already singular at the step's SEED state still cannot be rescued;
      * the case this gate DOES rescue is a factorization failure inside a corrector iteration
      * (\a quasiNewtonIteration()), where the bordered chart never factorizes \a K at all.
@@ -215,13 +219,13 @@ public:
      * A failed retry leaves no trace: \a m_DeltaUold, \a m_DeltaLold, \a m_arcLength,
      * \a m_arcLength_prev, \a m_stepTaken, \a m_stabilityPrev, \a m_phi, and the four
      * stability-bookkeeping members \a m_negatives, \a m_indicator, \a m_stabilityVec and
-     * \a m_stability are snapshotted beforehand and restored (see C6 / the fourth member is
+     * \a m_stability are snapshotted beforehand and restored (the fourth member is
      * required because \a gsALMBase::_computeStability() derives \a m_stability from
      * \a m_indicator in the very same call that a failed attempt 2 also runs, so restoring
      * the other three without it would leave the pair mutually inconsistent). The reported
      * status is clamped to attempt 1's OWN status, so attempt 2 can never be reported as
-     * WORSE than attempt 1 (see the \c !! CORRECTED comment in the
-     * implementation for why this still matters under \c "Primary", where attempt 2 -- the
+     * WORSE than attempt 1 (see the comment at the
+     * status clamp at the end of \a step() for why this still matters under \c "Primary", where attempt 2 -- the
      * elimination -- CAN emit \c SolverError even though the bordered chart never does, (e)).
      *
      * @note With \c AdaptiveLength on, a SUCCESSFUL retry makes \a computeLength() consume
@@ -345,7 +349,7 @@ protected:
     /// two solves \f$B[p_t;q_t]=[0;1]\f$, \f$B[p;q]=[-r;0]\f$, writing \a m_deltaUt,
     /// \a m_deltaLt, \a m_deltaUbar, \a m_deltaLbar. Returns \c false -- and never throws --
     /// when the factorization fails or the chart comes back non-finite, so that the CALLER
-    /// decides between the historic warn+\c throw 1 (the constraint bordering) and the
+    /// decides between the warn+\c throw 1 (the constraint bordering) and the
     /// (2.20b) verdict (a re-bordering that also fails).
     bool _borderedChartSolve(const gsVector<T> & w, const T gamma, const gsVector<T> & f);
 
@@ -374,7 +378,9 @@ protected:
     /// \a modeCos = \f$|\varphi\cdot f|/\|f\|\f$ with \f$\varphi = z^*/\|z^*\|\f$, i.e. the
     ///            limit-vs-branch criterion \f$\varphi^T P\f$ of Wriggers & Simo (1990),
     ///            IJNME 30, p. 159, eqs. (9a)/(9b) (= Wriggers, Wagner & Miehe 1988, eq. (25);
-    ///            Spence & Jepson 1984) -- the same statistic
+    ///            Jepson & Spence, SIAM J. Numer. Anal. 22, 1985, Part I, Sec. 2, p. 349, cited
+    ///            by W&S as [31]; the 1984 ISNM 70 paper is WWM's [18], not verified against
+    ///            the primary text) -- the same statistic
     ///            \a gsALMBase::_testSingularPoint thresholds, recomputed here from a mode
     ///            this class can obtain WITHOUT overwriting \a m_V or refactorizing
     ///            \a m_jacMat. Two honest limitations: \f$\varphi\f$ is ONE step of inverse
@@ -383,7 +389,7 @@ protected:
     ///            \c SimplicialLDLT path already assumes.
     void _chartSingularityProbe(const gsVector<T> & f, T & rank, T & modeCos);
 
-    /// A GENERIC bordering direction (Govaerts 2000, Prop. 3.2.1: "could be generated by a
+    /// A GENERIC bordering direction (Govaerts 2000, Prop. 3.2.1 and the remark after it, p. 51: "could be generated by a
     /// random number generator"), scaled to \f$\|d\|_A = \a scaleA\f$ so that the re-bordered
     /// \a B keeps the row scale of the one it replaces. DETERMINISM: a fixed-seed 32-bit LCG
     /// with the Numerical Recipes constants of \a gsALMBase::_computeCriticalMode, re-seeded
@@ -514,11 +520,6 @@ protected:
     /// \a borderedmode::Off / \a Fallback / \a Primary). Default \c Off -- see (f).
     /// \a defaultOptions() holds the authoritative literal ("Off").
     index_t m_borderedMode;
-    /// Whether the deprecated \c BorderedFallback alias has already warned for THIS solver
-    /// object. Seeded \c false in \a defaultOptions() (NOT \a initMethods() and NOT
-    /// \a getOptions()) so it survives the repeated \a getOptions() calls every
-    /// \a gsALMBase::applyOptions() makes -- see the class \c C1 rationale.
-    bool m_borderedAliasWarned;
     /// True ONLY inside whichever attempt of \a step() is running the bordered chart. The
     /// single switch every bordered branch tests; when false, not one line of bordered code
     /// runs. \a step()'s \c Off branch never assigns it (re-asserted \c false by
@@ -546,10 +547,11 @@ protected:
     /// the question both the unit tests and a user chasing a moved trajectory actually ask.
     index_t m_chartReborderings;
 
-    /// ⚠ OURS AND UNSOURCED (see (h)); NOT options, because no source offers a value to
-    /// expose. \a m_chartCosTol: below this cosine the chart is treated as degenerate. The
-    /// FORM is the point and follows the C1 precedent -- there an absolute \c 1e-6 on
-    /// \f$|V\cdot f|\f$ was replaced by the dimensionless \f$|V\cdot f|/\|f\|\f$, because a
+    /// ⚠ Home-made engineering constant: OURS AND UNSOURCED (see (h)); NOT options, because no
+    /// source offers a value to expose. \a m_chartCosTol: below this cosine the chart is
+    /// treated as degenerate. The FORM is the point and follows
+    /// \a gsALMBase::_testSingularPoint, which thresholds the dimensionless
+    /// \f$|V\cdot f|/\|f\|\f$ rather than \f$|V\cdot f|\f$ (see \a m_SPTestTol), because a
     /// threshold on an unnormalised quantity silently means a relative tolerance that depends
     /// on the model's units; the same applies here, and a EUCLIDEAN cosine would NOT do: it
     /// mixes displacement with load units, so on a stiff model (\f$\|\delta u_t\|\ll1\f$) it
@@ -563,7 +565,7 @@ protected:
     /// only that the bordered solve is outside every stated guarantee once
     /// \f$1/\cos\gtrsim1/\epsilon_{\mathrm{mach}}\f$; it gives no cutoff.
     T m_chartCosTol;
-    /// ⚠ OURS AND UNSOURCED. \a m_chartRankTol: below this value of
+    /// ⚠ Home-made engineering constant: OURS AND UNSOURCED. \a m_chartRankTol: below this value of
     /// \f$\sigma_{\min}(K)/\|K\|_F\f$ the tangent counts as numerically rank deficient, i.e.
     /// Riks's \f$D=0\f$. Deliberately SEVERE (1e-10, ~6 orders below the counterexample's
     /// 0.71): the asymmetry is that a false "rank deficient" only costs a reported step and an
@@ -576,8 +578,8 @@ protected:
     /// ⚠ BORDERED-ONLY: written and read exclusively inside the bordered branch. Their
     /// "natural" non-bordered values would be 1 and 0 (the chart the elimination implies)
     /// and they are deliberately NOT seeded with those: a member initialised as if it were
-    /// always meaningful but maintained on only one path is precisely the shape of the
-    /// m_DeltaV defect of the ALM round-5 work. They are poisoned with NaN in
+    /// always meaningful but maintained on only one path hands a stale value
+    /// to any reader on the other path. They are poisoned with NaN in
     /// \a initMethods() instead, so that any future non-bordered reader fails loudly rather
     /// than silently consuming a plausible-looking 1/0.
     T m_deltaLt, m_deltaLbar;

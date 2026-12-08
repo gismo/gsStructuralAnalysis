@@ -1196,6 +1196,10 @@ gsStatus gsAPALM<T>::_initiation( const std::tuple<index_t, T     , solution_t, 
     // gsALMExploration<T>::traceCurve), plus that function's own |dL/dL0| < 1e-6
     // underflow break, same ratio test and same constant. Twenty halvings reach it
     // (2^-20 = 9.5e-7), so the loop is bounded by 20 steps per initiation.
+    // Home-made engineering constant: the relative floor 1e-6 and the abort on reaching it; no
+    // calibration or measurement is recorded. Halving on a failed step is pde2path's step control
+    // (libs/p2p/sscontrol.m:21-33: ds = sign(ds)*max(abs(ds)/2, p.nc.dsmin)), whose floor is the
+    // absolute p.nc.dsmin = 1e-4 (libs/p2p/stanparam.m:44).
     //
     // On exhaustion the failure is PROPAGATED (see the return type) and `solutions` is
     // left EMPTY: recording m_ALM->solutionU()/solutionL() after a failed step would
@@ -1333,6 +1337,7 @@ gsStatus gsAPALM<T>::_correction( const std::tuple<index_t, T     , solution_t, 
     // ratio test starts below 1 there and the floor is reached in fewer than 20 halvings.
     // That is deliberately conservative -- the reference length is the one the job was
     // budgeted with -- and it keeps the loop bounded in every case.
+    // Home-made engineering constant: 1e-6, as in _initiation (see the note there).
     //
     // On exhaustion the failure is PROPAGATED and the outputs are CLEARED rather than
     // left half-filled: a partially traced interval is not a submittable result, and the

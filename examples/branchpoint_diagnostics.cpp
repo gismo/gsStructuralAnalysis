@@ -1,6 +1,6 @@
 /** @file branchpoint_diagnostics.cpp
 
-    @brief Phase-A branch-point diagnostics table: prints what gsALMBranching::diagnose() (and
+    @brief Branch-point diagnostics table: prints what gsALMBranching::diagnose() (and
     gsALMBase::branchPointDiagnostics(), the entry point a consumer calls) return at a double
     branch point, at two finite-difference step sets, for three closed-form m = 2 toy problems.
 
@@ -10,7 +10,7 @@
                under x<->y and x->-x) whose degree-2 coefficients vanish identically (the quadratic
                terms of R kill every kernel-plane F_psipsi contraction at U* = 0), so the point is
                discriminated by its degree-3 block alone. Its closed forms
-               p3 = (b-1)s/4, d4Residual = (1+c)(b-1)s^2, normB = (1+c)s calibrate that block.
+               p3 = (b-1)s/4, normB = (1+c)s calibrate that block.
       * D3+w:  R = (L*x + x^2 - y^2 + c*x*w,  L*y - 2*x*y + c*y*w,  w - L - x^2 - y^2), the
                quadratic normal form zdot = L*z + zbar^2 (z = x+iy) plus an eliminable w. Its
                degree-2 block does NOT vanish (p2 = 1 in closed form), the opposite of D4+w, so the
@@ -23,9 +23,7 @@
 
     Runs 1-2 (D4+w) demonstrate the two equivalent entry points a caller may use: the
     gsALMBranching helper directly (run 1), and gsALMBase::branchPointDiagnostics through an
-    L-honouring gsALMBase::_assembleBranchJacobian override (run 2) -- the entry the CH
-    (Cahn-Hilliard, OpInf) consumer calls. The CH diagnostics themselves are computed on the OpInf
-    side and are out of scope here: gsStructuralAnalysis carries no OpInf dependency.
+    L-honouring gsALMBase::_assembleBranchJacobian override (run 2).
 
     This file is part of the G+Smo library.
 
@@ -118,7 +116,7 @@ gsMatrix<real_t> twoCylinderJacobianDense(const gsVector<real_t> & U)
 
 // ---------------------------------------------------------------------------------------------
 // A gsALMLoadControl subclass whose _assembleBranchJacobian override honours L with the D4+w
-// Jacobian above -- the shape of override a shell (or the CH consumer's continuation solver)
+// Jacobian above -- the shape of override a shell
 // whose stiffness depends on L must provide, per gsALMBase::branchPointDiagnostics's @warning
 // that the default hook ignores L.
 // ---------------------------------------------------------------------------------------------
@@ -192,7 +190,7 @@ void printCellNA(real_t val, bool ok)
 
 // ---------------------------------------------------------------------------------------------
 // Prints the header line, and -- only when d.computed -- the fine (h) / coarse (4h) rows (FD
-// steps, degree-2 block, degree-3 block, muStar, t0Effect, cancellation, p2/p3/normB/d4Residual),
+// steps, degree-2 block, degree-3 block, muStar, t0Effect, cancellation, p2/p3/normB),
 // followed by both step sets' full 2x4 a3Cancellation (Koiter cancellation ratio) matrices. Every
 // degree-3 field is printed "n/a" for a step set whose cubicComputed is false -- fine and coarse
 // can disagree on it even though diagnose() returns Success (gsALMBranching.h coefficients::
@@ -237,8 +235,6 @@ void printTable(const std::string & name, const Branching::diagnostics & d)
     gsInfo << std::setw(20) << std::left << "p3";
         printCellNA(f.p3, f.cubicComputed); printCellNA(c.p3, c.cubicComputed); gsInfo << "\n";
     gsInfo << std::setw(20) << std::left << "normB";           printCell(f.normB);           printCell(c.normB);           gsInfo << "\n";
-    gsInfo << std::setw(20) << std::left << "d4Residual";
-        printCellNA(f.d4Residual, f.cubicComputed); printCellNA(c.d4Residual, c.cubicComputed); gsInfo << "\n";
 
     if (f.cubicComputed) gsInfo << "a3Cancellation (fine):\n"   << f.a3Cancellation << "\n";
     else                 gsInfo << "a3Cancellation (fine): n/a\n";
@@ -256,7 +252,7 @@ int main(int argc, char *argv[])
     real_t c3    = 0.5;
     real_t floor = 1.0;
 
-    gsCmdLine cmd("Phase-A branch-point diagnostics: the gsALMBranching::diagnose() / "
+    gsCmdLine cmd("Branch-point diagnostics: the gsALMBranching::diagnose() / "
                   "gsALMBase::branchPointDiagnostics() table for the D4+w, D3+w and "
                   "two-cylinder toys, at the fine (h) and coarse (4h) FD step sets.");
     cmd.addReal("b","bCoef",  "D4+w cubic self-coupling b", b);
@@ -327,7 +323,6 @@ int main(int argc, char *argv[])
 
     gsInfo << "\nD4+w closed forms (b=" << b << ", c=" << c << ", s=" << s << "):"
               " p3=" << (b-1.0)*s/4.0
-           << "  d4Residual=" << (1.0+c)*(b-1.0)*s*s
            << "  normB=" << (1.0+c)*s << "\n";
 
     // ==================================================================== D3+w, run 3 ===========

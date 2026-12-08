@@ -59,13 +59,12 @@ namespace gismo
        explore loop (well beyond 1e5-1e6 DoFs, e.g. 3-D solids), or an M-series
        milestone that requires it.
     -# **What it would be.** A design study PLUS a solver backend, not an option
-       toggle. Deferred by user decision (2026-08-13) after review of this
-       trade-off; this note records that decision, it does not promise a design.
+       toggle. Not implemented; this note records the trade-off, it does not promise a design.
 
     \par Provisional: the SingularPointTestTol default
 
-    The \c SingularPointTestTol default (\c 1e-4) is calibrated BY MEASUREMENT
-    against the 2-DOF unit fixtures of \c unittests/gsALMSolvers_test.cpp
+    Home-made engineering constant: the \c SingularPointTestTol default (\c 1e-4) is calibrated BY
+    MEASUREMENT against the 2-DOF unit fixtures of \c unittests/gsALMSolvers_test.cpp
     (\c TEST(singular_point_test_is_scale_invariant)) and the 1-D Bratu
     continuation driver \c example_ModifiedBratuExploration ONLY, run with
     \c OMP_NUM_THREADS=1 and every option set explicitly (never via the
@@ -95,7 +94,8 @@ namespace gismo
     un-normalised test on the raw product \f$|V\cdot f|\f$ (whose effective
     tolerance would be \f$\texttt{tol}/\|f\|\f$), \f$\|f\|>1\f$ yields more
     BRANCH verdicts and \f$\|f\|<1\f$ more LIMIT verdicts; at \f$\|f\|=1\f$ the
-    two coincide exactly (division by 1 is exact).
+    two coincide exactly (division by 1 is exact). Home-made convention: the normalisation by
+    \f$\|f\|\f$.
 
     \c SingularPointModeTol is the convergence tolerance for the critical-mode
     inverse power iteration ITSELF, for BOTH the right mode
@@ -126,6 +126,12 @@ namespace gismo
     converging to \c SingularPointModeTol is not by itself fatal; see the three
     bands documented on \a _computeCriticalMode and \a singularPointVerdict.
 
+    Home-made convention: the mode-resolution guard -- \c SingularPointModeTol, the bound
+    \c SingularPointTestIt = 20, the three bands and \a SPverdict::Unresolved. None of the reference
+    codes consulted (pde2path \c bifdetec.m / \c spcalc.m, Trilinos LOCA, BifurcationKit.jl) has such
+    a guard. The factor \c 1e-2 and the bound \c 20 are home-made engineering constants: beyond the
+    arguments given above, no calibration or measurement is recorded.
+
     \c SingularPointComposite governs what an extended-system solve certifies:
     the set on which \f$\|K_T V\|\f$ vanishes is generally a curve through the
     singular point and therefore bounds nothing about the equilibrium residual
@@ -133,6 +139,9 @@ namespace gismo
     solve certifies the point as singular but not as an equilibrium; see
     \ref gsALMSolvers_SingularPoints for how a consumer should read that
     distinction.
+    Home-made convention: the \f$\|K_T V\|\f$-only stop (option off). Wouters (2019), eq. (6.13),
+    pp.180-181, stops on the residual of the whole extended system, which includes \f$R\f$; the option
+    adds that part (\c TolF / \c TolU).
 */
 template <class T>
 class gsALMBase
@@ -203,10 +212,9 @@ public:
         m_indicator = 0.0;
         m_negatives = 0;
 
-        // m_SPBisProbes is the same defect class as m_indicator/m_negatives above: it has a
-        // public accessor (bisectionProbes()) and its sole writer before any solve is
-        // _bisectionSolve, so it must not read as indeterminate storage before the first
-        // call.
+        // m_SPBisProbes is seeded for the same reason as m_indicator/m_negatives above: its
+        // only writer is _bisectionSolve, so without this seed it would hold indeterminate
+        // storage until the first call.
         m_SPBisProbes = 0;
 
         m_status = gsStatus::NotStarted;
@@ -382,14 +390,6 @@ public:
     /// Returns the number of Newton iterations performed
     virtual index_t numIterations() const { return m_numIterations;}
 
-    /// Returns the number of \a step() calls spent by the MOST RECENT \a _bisectionSolve.
-    /// \c 0 is AMBIGUOUS: it is returned both when that call found no bracket to localize (or
-    /// has not run yet) AND when a bracket WAS found but \c SingularPointBisIt was configured
-    /// \c &lt;= 0, so the probe loop never executes a single iteration. Neither case can be
-    /// told apart from this accessor alone; a caller that needs to distinguish "no bracket"
-    /// from "budget configured away" must check \c SingularPointBisIt itself.
-    virtual index_t bisectionProbes() const {return m_SPBisProbes;}
-
     /// Returns the tolerance value used
     virtual T tolerance() const {return m_tolerance;}
 
@@ -413,6 +413,9 @@ public:
     /// \note For the Determinant method the count comes from the unpivoted LDLT
     /// vectorD of a possibly indefinite matrix and can be unreliable; the
     /// Eigenvalue method yields exact inertia counts.
+    /// A change of the inertia count as singular-point trigger, as in code: pde2path
+    /// libs/p2p/bifdetec.m:21-28 (bifcheck=2: ineg1~=ineg0); BifurcationKit.jl src/Bifurcations.jl:5-17
+    /// (n_unstable) and :22 (detect_bifurcation).
     /// \sa indicator(). Explicitly seeded \c 0 in both \a gsALMBase constructors,
     /// so this returns a well-defined value from construction onwards
     /// on every subclass, not only after the first \a _computeStability() call.
@@ -430,6 +433,7 @@ public:
      *   \begin{bmatrix} z \\ \zeta \end{bmatrix} =
      *   \begin{bmatrix} 0 \\ 1 \end{bmatrix} .
      * \f}
+     * (Reference not verified against the primary text: only a summary of toolboxae.f90 was read.)
      * Eliminating the top block gives \f$z = \zeta\,z_t\f$ with
      * \f$z_t = K_T^{-1} f\f$ and \f$\zeta = 1/(w\cdot z_t + \gamma)\f$, so after
      * normalisation the last component is
@@ -438,11 +442,12 @@ public:
      * sign does. We take \f$(w,\gamma)=(f,0)\f$, so
      * \f$\mathrm{TF}=\mathrm{sign}(f\cdot z_t)/\sqrt{1+\|z_t\|^2}\f$ with
      * \f$f\cdot z_t = f^T K_T^{-1} f\f$ the compliance in the load direction.
-     * (AUTO borders with the arc-length constraint row; that row is method-specific
-     * here and needs step state -- \a m_DeltaU is zero or stale when
-     * \a computeStability(true) is called standalone -- so \f$(f,0)\f$ was chosen
-     * instead: it needs no step state, and \f$\mathrm{sign}(f^TK_T^{-1}f)\f$ IS the
-     * fold-vs-branch discriminator. The magnitude is unaffected by the choice.)
+     * (Home-made convention: the bordering \f$(f,0)\f$. AUTO borders with the arc-length
+     * constraint row; that row is method-specific here and needs step state -- \a m_DeltaU
+     * is zero or stale when \a computeStability(true) is called standalone -- so
+     * \f$(f,0)\f$ was chosen instead: it needs no step state, and
+     * \f$\mathrm{sign}(f^TK_T^{-1}f)\f$ IS the fold-vs-branch discriminator. The magnitude
+     * is unaffected by the choice.)
      *
      * At a simple LIMIT point the critical mode satisfies \f$\phi\cdot f\neq0\f$, so
      * \f$f^TK_T^{-1}f\sim(\phi\cdot f)^2/\mu\f$ changes sign with the critical
@@ -538,8 +543,7 @@ public:
      *
      * The injected secant was produced by an arc length this object never saw - \a setPrevious
      * carries none - so \a m_arcLength_prev is (re)declared to be the CURRENT arc length. That
-     * is what every caller means, and it is what the pre-\a setLength-fix code effectively did
-     * (it assigned m_arcLength_prev = m_arcLength on every setLength). Without this, a REUSED
+     * is what every caller means. Without this, a REUSED
      * solver object would normalise an externally injected secant by the step length of an
      * unrelated earlier interval - see gsAPALM, which drives every job through one m_ALM.
      *
@@ -555,7 +559,7 @@ public:
      *       \f$U_{prev} = U\f$, which selects the predictors' fresh-start branch (the divisor
      *       is not read), and \a _step() re-establishes it at the first accepted step.
      * @note \a m_stepTaken is deliberately NOT cleared: clearing it would let the NEXT
-     *       \a setLength() re-seed \a m_arcLength_prev and so neuter the failure-recovery fix.
+     *       \a setLength() re-seed \a m_arcLength_prev and so defeat the failure-recovery rule of \a setLength().
      */
     virtual void setPrevious(const gsVector<T> & Uprev, const T & Lprev)
     {
@@ -582,6 +586,10 @@ public:
      * handed to the constructor. Setting this callback tells the solver that the load
      * derivative depends on the state, and the correctors then evaluate it at the
      * current iterate instead of using the stored constant.
+     *
+     * Home-made convention: the callback, the states at which \f$f\f$ is evaluated (listed under
+     * "Where \f$f\f$ is (re)evaluated") and the per-step freezing of the constraint metric
+     * (\a stepForcing). No reference for them was found.
      *
      * ### Theory
      * An arc-length method is Newton's method on the bordered system
@@ -618,6 +626,29 @@ public:
      * consistent \f$f(U,\Lambda)\f$ restores quadratic convergence and exact fold
      * rounding.
      *
+     * Home-made (derived below): the criterion above; no source states it. Derivation for a linear
+     * model problem: constant \f$K\f$,
+     * \f$R(U_0+\Delta U,\Lambda_0+\Delta\Lambda) = K\Delta U - \kappa\,\Delta\Lambda\,f\f$,
+     * \f$z = K^{-1}f\f$ (the solver's \f$\delta u_t\f$), \f$u = \|z\|^2\f$, and the constraint
+     * \f$\varphi\|\Delta U\|^2 + (1-\varphi)\Delta\Lambda^2 = \Delta s^2\f$ (\f$\varphi\f$ is
+     * gsALMRiks' convex weight; Crisfield's \f$\|\Delta U\|^2 + A_0\Delta\Lambda^2\f$ is the case
+     * \f$\varphi = 1/(1+A_0)\f$). One corrector iteration gives
+     * \f$\Delta U' = \Delta U + \delta\bar u + \delta\Lambda\,z = (\kappa\Delta\Lambda+\delta\Lambda)\,z\f$,
+     * so after the first iteration \f$\Delta U = a\,z\f$, with fixed point \f$a^* = \kappa\Delta\Lambda^*\f$.
+     * Write \f$a = a^*+\alpha\f$, \f$\Delta\Lambda = \Delta\Lambda^*+\beta\f$. Then
+     * \f$\delta\bar u = (\kappa\beta-\alpha)\,z\f$, the constraint residual is
+     * \f$r = 2\varphi a^*u\,\alpha + 2(1-\varphi)\Delta\Lambda^*\beta\f$ to first order, and the
+     * linearised update (gsALMRiks::iteration())
+     * \f$\delta\Lambda = -(r + 2\varphi\,\Delta U\cdot\delta\bar u)/(2(1-\varphi)\Delta\Lambda
+     * + 2\varphi\,\Delta U\cdot\delta u_t)\f$ becomes \f$\delta\Lambda = -g\,\beta\f$: the
+     * \f$\alpha\f$ terms cancel. Hence \f$\beta' = (1-g)\,\beta\f$ and \f$\alpha' = (\kappa-g)\,\beta\f$.
+     * Solving the quadratic constraint exactly at the new iterate (gsALMCrisfield) gives the same
+     * \f$\delta\Lambda\f$ to first order. Finally
+     * \f$1-g = \varphi\kappa u(1-\kappa)/((1-\varphi)+\varphi\kappa u)\f$, negative for
+     * \f$\kappa>1\f$, and \f$|1-g|>1\f$ is \f$\varphi u\kappa(\kappa-2) > 1-\varphi\f$.
+     * Assumptions: \f$\kappa>0\f$, \f$\Delta\Lambda^*\neq0\f$, the fixed point lies on the
+     * constraint.
+     *
      * ### Contract
      * - \a fun must return \f$-\partial R/\partial\Lambda\f$ at the given state,
      *   consistently with the \a ALResidual passed to the constructor. It returns
@@ -625,8 +656,8 @@ public:
      *   functors); the solver then reports gsStatus::AssemblyError.
      * - The Jacobian functor must supply the **consistent tangent**, i.e. it must
      *   already include the load-stiffness contribution \f$-\Lambda\,\partial b/\partial U\f$
-     *   for a load \f$\Lambda b(U)\f$. This is the pre-existing Jacobian contract, but
-     *   it only becomes load-bearing here.
+     *   for a load \f$\Lambda b(U)\f$. This is part of the Jacobian functor's contract in
+     *   general; this routine depends on it.
      * - Load stiffness is generally **nonsymmetric** (e.g. follower pressure). In that
      *   case select a nonsymmetric solver and the eigenvalue-based bifurcation test:
      *   \c options().setString("Solver","LU") and
@@ -779,6 +810,10 @@ public:
     /// Used when \a computeBranchTangent does not return
     /// \a branchTangent::Success or \a branchTangent::TrivialBranch -- i.e.
     /// whenever the true swibra ABE emanating tangent cannot be resolved.
+    ///
+    /// Perturbing along the critical eigenvector: Wouters (2019), Remark 7.4, p.207 ("generally works
+    /// fine for branch points with multiplicity 1"), citing Groh, Avitabile, Pirrera, CMAME 331 (2018)
+    /// 394-426 (not verified against the primary text).
     virtual void switchBranch();
 
     /// Outcome of \a computeBranchTangent.
@@ -798,6 +833,9 @@ public:
      * @brief      Computes the TRUE emanating branch tangent \f$\tau_1\f$ at a
      *             simple (multiplicity-1) branch point, by the algebraic
      *             branching equation (ABE) of pde2path's \c swibra.
+     *
+     * Theory: Wouters (2019), Sec. 7.3.3, eqs (7.18)-(7.19), which the thesis states to be equivalent to the
+     * algebraic branching equation of Keller (1977), Allgower & Georg and Mei & Schwarzer.
      *
      * Sign convention: pde2path's residual \c G is our \c R; \c Gu is our
      * \f$K_T\f$; \c Glam \f$=\partial R/\partial\Lambda = -f\f$, where \f$f\f$
@@ -844,8 +882,12 @@ public:
      *             coefficients of Wouters (2019) Sec. 7.6.1, reported with no decision applied
      *             (see gsALMBranching::diagnose()).
      *
+     * Wouters (2019): M. Wouters, Automatic exploration techniques for the numerical continuation of
+     * large-scale nonlinear systems, PhD thesis, Universiteit Antwerpen, 19 Sep 2019,
+     * https://repository.uantwerpen.be/docman/irua/dbe220/161765.pdf
+     *
      * Binds, freshly, every call:
-     * - **jac**: a lambda calling \a _assembleBranchJacobian(U,L,K) -- the same F9 hook
+     * - **jac**: a lambda calling \a _assembleBranchJacobian(U,L,K) -- the same hook
      *   \a computeBranchTangent uses, honouring L when a subclass overrides it.
      *   The helper therefore uses \f$F_\psi=\mathrm{jac}(U,L)\f$ and \f$F_\mu=-f\f$.
      * - **forcing**: \a m_forcingFun when set (the helper's general constructor); otherwise the
@@ -986,6 +1028,9 @@ protected:
      *             \f$K_T\f$ (i.e. the right null vector of \f$K_T^{\mathsf T}\f$) into
      *             \a m_Vleft, by inverse power iteration on the transpose.
      *
+     * The left mode as in code: pde2path libs/p2p/swibra.m:55-57 ([psi1v,mu]=myeigs(Gu',M,j,0,...)) and
+     * libs/p2p/bifdetec.m:123-124.
+     *
      * Required precondition: \a _computeCriticalMode has already run for THIS tangent (the
      * only caller, \a _testSingularPoint, calls the two back to back).
      *
@@ -1044,6 +1089,8 @@ protected:
      * \c m_djacobian(U, 0, K), and IGNORES \a L. That is exact whenever the Jacobian
      * does not depend on the load factor.
      *
+     * Home-made convention: an override hook with no counterpart in the reference codes.
+     *
      * @warning Known trap: a \c Jacobian_t that obtains \f$\Lambda\f$ through a side
      *          channel -- typically state written by the most recent \c ALResidual_t
      *          call, e.g. a residual that sets the prescribed displacement to
@@ -1070,6 +1117,11 @@ protected:
     virtual bool _assembleBranchJacobian(const gsVector<T> & U, const T L, gsSparseMatrix<T> & K);
 
     /// Perform an extended system iteration
+    /// Moore-Spence extended system with block elimination, as in code: Trilinos NOX/LOCA
+    /// LOCA_TurningPoint_MooreSpence_ExtendedGroup.H:50-65 (G(z) = [F(x,p); Jn; l^T n - 1]) and
+    /// LOCA_BorderedSolver_Bordering.H:28-62 (bordering solve).
+    /// Home-made convention: the diagonal-shift retry of its inner factorization. Wouters (2019),
+    /// §6.6.1, solves these systems with GMRES instead.
     virtual void _extendedSystemIteration();
 
     /// Returns the objective function for the bisection method given solution \a x
@@ -1078,6 +1130,11 @@ protected:
     virtual T       _bisectionTerminationFunction(const gsVector<T> & x, bool jacobian=true);
 
     /// Perform an extended system solve to find a singular point
+    /// The extended system {R(U,L) = 0, K_T V = 0, |V| = 1}: Wouters (2019), eqs (6.13), (6.15)-(6.21),
+    /// pp.180-181 (same formulas, different normalisation; the thesis attributes the method to Mei and
+    /// Seydel). Finite-difference block elimination as in A. Fedoroff,
+    /// R. Kouhia, H. Marjamaki, J. Makinen, "On the direct computation of critical equilibrium states in
+    /// solid and structural mechanics" (SMP09 proceedings, 2009), eqs (3)-(5), (24)-(25).
     virtual bool _extendedSystemSolve(const gsVector<T> & U, const T L, const T tol);
 
     /// Localizes a singular point by bisection on the arc-length parameter \c s between two
@@ -1091,7 +1148,7 @@ protected:
     /// \a gsALMExploration::_localizeCrossing.
     ///
     /// The probe budget is the option \c SingularPointBisIt (\a m_SPBisIt), independent of
-    /// \c MaxIter; \a bisectionProbes() reports how many \a step() calls the most recent call
+    /// \c MaxIter; \a m_SPBisProbes records how many \a step() calls the most recent call
     /// spent (\c 0 on the no-bracket path).
     ///
     /// On every NON-CONVERGED exit \c (m_U,m_L) are restored to the arguments \c (U,L), and
@@ -1194,7 +1251,7 @@ protected:
      *
      * The \f$\|f\|^2\f$-type scalings entering Crisfield's quadratic constraint (and the
      * scaling parameter \f$\varphi\f$) are FROZEN per step, at the predictor state, by
-     * \a _freezeStepForcing. This is a definitional choice: it keeps the constraint a
+     * \a _freezeStepForcing. Home-made convention: this is a definitional choice: it keeps the constraint a
      * fixed quadratic in \f$(\Delta U,\Delta\Lambda)\f$ throughout the corrector, so the
      * \f$\delta\Lambda\f$ root solve stays consistent from iteration to iteration. It is
      * NOT the dead-load approximation, which concerns \f$\delta u_t\f$ (see
@@ -1514,8 +1571,7 @@ protected:
     index_t m_SPBisIt;
     /// Number of \a step() calls spent by the most recent \a _bisectionSolve. \c 0 is
     /// ambiguous: it means no bracket was found, or the routine has not run, or
-    /// \c SingularPointBisIt \c <= 0 so the probe loop never iterated. See
-    /// \a bisectionProbes(), which documents how to tell these apart.
+    /// \c SingularPointBisIt \c <= 0 so the probe loop never iterated.
     index_t m_SPBisProbes;
 
     // Opt-in (option SingularPointComposite): also require the equilibrium residuals

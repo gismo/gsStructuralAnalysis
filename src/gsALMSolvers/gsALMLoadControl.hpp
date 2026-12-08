@@ -75,6 +75,8 @@ void gsALMLoadControl<T>::predictor()
   this->factorizeMatrix(m_jacMat);
 
   m_DeltaL = m_deltaL = m_arcLength;
+  // Home-made convention: forcing at the Jacobian's linearization state (see
+  // gsALMBase::setForcingFunction); no reference.
   // Predictor tangent at the linearization state (m_U,m_L) of the Jacobian above; note
   // that m_DeltaL was just set to the step size, so (m_U,m_L) - not (m_U,m_L+m_DeltaL) -
   // is the state the tangent belongs to. The load-control CORRECTOR never uses the
@@ -93,7 +95,7 @@ void gsALMLoadControl<T>::predictorGuess()
   this->factorizeMatrix(m_jacMat);
 
   m_DeltaL = m_deltaL = m_Lguess - m_L;
-  // See predictor(): forcing at the Jacobian's linearization state (m_U,m_L).
+  // Home-made convention: see predictor(); forcing at the Jacobian's linearization state (m_U,m_L).
   m_deltaUt = this->solveSystem(this->computeForcing(m_U,m_L));
   m_DeltaU = m_deltaL*m_deltaUt;
 

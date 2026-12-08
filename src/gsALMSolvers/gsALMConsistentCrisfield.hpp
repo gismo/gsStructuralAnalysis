@@ -71,8 +71,10 @@ void gsALMConsistentCrisfield<T>::quasiNewtonIteration()
 }
 
 
+// See Carrera 1994, eqs (20a,b)-(22), p. 221 (consistent linearisation of Crisfield's
+// constraint, c_res (22); the phi^2 weight is Lam & Morley's, Carrera has phi = 1).
 template <class T>
-void gsALMConsistentCrisfield<T>::iteration() // see Carrera1994 eqs 20 and 21
+void gsALMConsistentCrisfield<T>::iteration()
 {
   computeUbar(); // rhs contains residual and should be computed every time
 
@@ -80,6 +82,7 @@ void gsALMConsistentCrisfield<T>::iteration() // see Carrera1994 eqs 20 and 21
   // gsALMBase::stepForcing), so cres and its derivative denum refer to one and the same
   // fixed quadratic constraint throughout this step's corrector. The consistent
   // (state-dependent) forcing enters instead through m_deltaUt, see computeUt().
+  // Home-made convention: the frozen step forcing (see gsALMBase::stepForcing); no reference.
   const gsVector<T> & Fref = this->stepForcing();
   T cres = m_DeltaU.dot(m_DeltaU) + m_phi*m_phi*m_DeltaL*m_DeltaL * Fref.dot(Fref) - m_arcLength*m_arcLength;
   T num = cres + (2*m_DeltaU).dot(m_deltaUbar);
@@ -121,7 +124,8 @@ void gsALMConsistentCrisfield<T>::predictor()
   {
     m_note+= "predictor\t";
     T DL = 1.;
-    // Predictor tangent at the Jacobian's linearization state (m_U,m_L).
+    // Home-made convention: predictor tangent at the Jacobian's linearization state (m_U,m_L)
+    // (see gsALMBase::setForcingFunction).
     m_deltaUt = this->solveSystem(this->computeForcing(m_U,m_L));
     m_deltaU = m_deltaUt / math::sqrt( m_deltaUt.dot(m_deltaUt) + m_DeltaL*DL );
     m_deltaL = DL / math::sqrt( m_deltaUt.dot(m_deltaUt) + m_DeltaL*DL );
@@ -136,16 +140,14 @@ void gsALMConsistentCrisfield<T>::predictor()
     m_deltaU = 1./m_arcLength_prev*(m_U - m_Uprev);
 
     // Constraint-metric scaling: frozen step forcing (see gsALMBase::stepForcing).
-    // m_deltaUt is NOT computed on this branch, so the historic phi read whatever the
-    // PREVIOUS step's corrector left behind -- and on a solver restarted through
-    // setSolution()/setLength()/setPrevious() it has never been sized at all (size 0 =>
-    // phi = 0). Recompute the predictor tangent at (m_U,m_L), the same state the
+    // m_deltaUt is NOT computed on this branch, so without the recomputation below phi would
+    // read whatever the PREVIOUS step's corrector left behind -- and on a solver restarted
+    // through setSolution()/setLength()/setPrevious() m_deltaUt has never been sized at all
+    // (size 0 => phi = 0). Recompute the predictor tangent at (m_U,m_L), the same state the
     // fresh-start branch linearises at, so that phi is a function of the injected state
     // alone and the restart contract holds. The Jacobian is already factorized above, so
     // this costs one back-substitution.
-    // Scoped under !m_phi_user: with a user Scaling nothing here reads m_deltaUt, and
-    // keeping the branch untouched in that case makes the change bit-neutral for every
-    // in-tree driver (all of which pin Scaling = 0).
+    // Scoped under !m_phi_user: with a user Scaling nothing here reads m_deltaUt.
     if (!m_phi_user)
     {
       m_deltaUt = this->solveSystem(this->computeForcing(m_U,m_L));
@@ -193,11 +195,11 @@ void gsALMConsistentCrisfield<T>::predictorGuess()
     m_deltaU = 1./m_arcLength_prev*(m_Uguess - m_U);
 
     // Constraint-metric scaling: frozen step forcing (see gsALMBase::stepForcing).
-    // Same defect and same fix as the secant branch of predictor() above: m_deltaUt is
+    // As in the secant branch of predictor() above: m_deltaUt is
     // not computed on this branch, so recompute the predictor tangent at (m_U,m_L) --
     // NOT at the guess, which only supplies a secant direction -- to make phi a function
-    // of the injected state alone. Scoped under !m_phi_user, so it is bit-neutral for a
-    // user Scaling. This branch has no unit-test coverage.
+    // of the injected state alone. Scoped under !m_phi_user: with a user Scaling nothing
+    // here reads m_deltaUt. This branch has no unit-test coverage.
     if (!m_phi_user)
     {
       m_deltaUt = this->solveSystem(this->computeForcing(m_U,m_L));
@@ -247,9 +249,8 @@ void gsALMConsistentCrisfield<T>::initOutput()
   gsInfo<<std::setw(17)<<std::left<<"dL";
   // "ds", not "ds²": the column below prints distance(DeltaU,DeltaL), which is a SQUARE
   // ROOT. The two columns after it remain squares, so the constraint identity reads
-  // ds² = |dU|² + dL², not ds = |dU|² + dL². Header corrected rather than the value, to
-  // keep this class's three columns identical to gsALMCrisfield::stepOutput()'s, as the
-  // comment in stepOutput() asserts.
+  // ds² = |dU|² + dL², not ds = |dU|² + dL². The header names the value as printed, which
+  // keeps this class's three columns identical to gsALMCrisfield::stepOutput()'s.
   gsInfo<<std::setw(17)<<std::left<<"ds";
   gsInfo<<std::setw(17)<<std::left<<"|dU|²";
   gsInfo<<std::setw(17)<<std::left<<"dL²";

@@ -59,11 +59,8 @@ This mode needs ``h5py``; without it (or without the ``.h5`` file) the
 script refuses ``--merge-loci`` with a clean message, because a norm-only
 classification cannot separate the loci.
 
-One source of the segmentation this flag was written to repair is gone:
-the explorer now sweeps both arc-length directions of a seed into **one**
-curve, so a locus is no longer split merely because it was traced
-forwards and backwards.  Merging is still needed for the rest -- see
-:func:`merge_loci`.
+Merging joins the branch legs of one locus that are exported as separate
+curves and cuts solver-jump links; see :func:`merge_loci`.
 
 State norm
 ----------
@@ -71,7 +68,7 @@ The comparison quantity is a norm of the solution *function* psi, and
 ``--norm`` selects its convention.  The default ``l2`` is the continuous
 norm ``sqrt(int_0^1 psi^2)``, evaluated exactly from the coefficients and
 the mass matrix of the (reconstructed) spline basis.  ``discrete``
-reproduces the project's historical ``||U||_2/sqrt(N_dof)``, which weights
+is ``||U||_2/sqrt(N_dof)``, which weights
 the Greville abscissae uniformly although the two end spacings are half
 the interior spacing: it is exact on constant states and biased on every
 non-constant one, by up to 3 % on the traced mode-2 states.  ``h1`` adds
@@ -857,8 +854,7 @@ _SPREAD_REL_TOL: float = 1e-5
 #: treated as numerical noise when counting sign changes.  On constant
 #: states the residual is pure round-off (measured <= 1.4e-10 of the state
 #: scale); on the smallest traced mode-1 state the residual amplitude is
-#: 6.6e-2 of it.  1e-6 sits >= 3.9 decades from either measured bound and
-#: is the value the task-59/60/61 review used.
+#: 6.6e-2 of it.  1e-6 sits >= 3.9 decades from either measured bound.
 _SIGN_REL_TOL: float = 1e-6
 
 #: Minimum ratio across a gap in the sorted step-length distribution for
@@ -1212,12 +1208,11 @@ def state_norm(
         ``sqrt(U^T (M + K) U) = sqrt(int psi^2 + int psi'^2)``, the full
         H1 norm (not the semi-norm).
     ``discrete``
-        The project's historical quantity ``||U||_2 / sqrt(N_dof)``.  It
+        The coefficient-vector quantity ``||U||_2 / sqrt(N_dof)``.  It
         is a quadrature rule with *uniform* weights on the Greville
         abscissae, whose two end spacings are half the interior spacing,
         so the two endpoints are over-weighted by about 2x.  It is exact
-        on constant states and biased on every non-constant one; kept for
-        back-comparison with earlier reports.
+        on constant states and biased on every non-constant one.
     ``thesis``
         The thesis's own discrete convention ``sqrt((1/(n-1)) sum psi_i^2)``
         on ``n =`` :data:`_THESIS_FD_POINTS` uniform points (eq. 2.8), but
@@ -1630,14 +1625,9 @@ def merge_loci(
     was detected, twice the largest surviving step -- adjacent samples of
     one branch cannot be farther apart than that).
 
-    What is left to merge
-    ---------------------
-    Part of the segmentation this function was written for is now done
-    upstream: the explorer sweeps **both arc-length directions of a seed
-    into one curve**, so a locus traced forwards and backwards from the
-    same seed no longer arrives as two curves (a pristine rest state is
-    still swept in one direction only).  What still arrives split, and is
-    what merging is now for:
+    Segments that get merged
+    ------------------------
+    Segments that arrive split, and that merging joins:
 
     * **branch legs of the same locus from different branch points** --
       one locus is reached by several branch curves (one job per mode
@@ -2614,7 +2604,7 @@ def _selftest_norms() -> None:
     assert abs(ramp_h1 - 2.0 / np.sqrt(3.0)) < 1e-12, (
         "the H1 norm of psi(x) = x must be exactly sqrt(4/3)"
     )
-    # ... and the historical norm is measurably wrong on it.
+    # ... and the discrete norm is biased on it.
     assert abs(ramp_disc - 1.0 / np.sqrt(3.0)) > 1e-3, (
         "the discrete norm is expected to be biased off constant states"
     )
@@ -2666,7 +2656,7 @@ def _selftest_norms() -> None:
 
     # --- the assumed degree is checked against the knot structure -----
     # N_dof = 2**numHref + degree, so N_dof - degree must be a power of
-    # two.  On the shipped 34-dof export only 2, 18, 26, 30, 32, 33 are
+    # two.  On a 34-dof export only 2, 18, 26, 30, 32, 33 are
     # reachable; the default 2 is the smallest and needs no note.
     assert check_basis_degree(34, 2) == [], (
         "the driver's own (N_dof, degree) must pass without a note"
@@ -2878,12 +2868,12 @@ def _selftest_loci() -> None:
 def _selftest_reports() -> None:
     """Self-check the norm-dependent claims printed by ``--thesis-metrics``.
 
-    Both strings checked here used to be printed unconditionally: the
-    "exact on constant states" parenthetical (false, and self-contradicted
+    Both strings checked here depend on the norm: the
+    "exact on constant states" parenthetical (false, and contradicted
     by the WARNING above it, under ``--norm thesis``) and the "~0.1"
     read-off floor (meaningless on H1 rows).  They are exercised through
     :func:`thesis_metrics` itself -- the helpers alone would not notice a
-    hard-coded string creeping back into the report.
+    hard-coded string in the report.
 
     Raises
     ------
@@ -3077,10 +3067,9 @@ def _selftest() -> int:
             "curve 0's negatives summary line did not match the expected counts"
         )
 
-        # Legacy-format regression: a 9-column CSV using the OLD header must
-        # still parse, with every negatives entry defaulting to -1 (proves the
-        # OPTIONAL_COLUMNS default path, not just that parsing survives an
-        # inserted column).
+        # A 9-column CSV without the negatives column must still parse, with
+        # every negatives entry defaulting to -1 (exercises the
+        # OPTIONAL_COLUMNS default path).
         legacy_csv = os.path.join(tmp, "legacy.csv")
         with open(legacy_csv, "w") as handle:
             handle.write(

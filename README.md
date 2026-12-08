@@ -34,6 +34,7 @@ The `gsStructuralAnalysis` 	module provides the following analysis tools:
 * `gsALMBase`&nbsp;&nbsp;Used for nonlinear buckling analysis (i.e. *post buckling analysis*). It includes arc-length schemes, extended arc-length methods and branch-switching methods.
 * `gsAPALM`&nbsp;&nbsp;Parallel implementation of the arc-length method
 * `gsALMExploration`&nbsp;&nbsp;Automates a full landscape (bifurcation-diagram) exploration on top of any `gsALMBase` solver: traces curves, detects and classifies singular points, queues and de-duplicates branch-switch jobs, and collects the result in a `gsALMLandscape`.
+* `gsALMExplorationSolver` / `gsALMExplorationAdapter`&nbsp;&nbsp;The solver interface `gsALMExploration` drives, and the adapter that puts any `gsALMBase` solver behind it.
 * `gsALMLandscape`&nbsp;&nbsp;Container for an explored landscape: curves of (solution, load-factor) points carrying stability and bifurcation flags plus parent-curve connectivity, with CSV, ParaView and (in `gsHDF5`-enabled builds) HDF5 writers. Pure container, no solver logic.
 * `gsTimeIntegrator`&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;Solves the (nonlinear) second-order structural dynamics problem.
 
@@ -161,10 +162,11 @@ for (index_t k=0; k<step; k++)
 ```
 
 ##### Automating the loop with gsALMExploration
-The loop above — step, stability check, singular-point computation, branch switch — is exactly what the `gsALMExploration` orchestrator automates. It takes a caller-configured `gsALMBase` solver plus one converged seed state and works off a job queue until the landscape is complete or `MaxCurves` is reached:
+The loop above — step, stability check, singular-point computation, branch switch — is exactly what the `gsALMExploration` orchestrator automates. It takes a caller-configured `gsALMBase` solver, seen through the interface `gsALMExplorationSolver` by way of a `gsALMExplorationAdapter`, plus one converged seed state and works off a job queue until the landscape is complete or `MaxCurves` is reached:
 ```
-gsALMCrisfield<T>      arcLength(Jacobian, ALResidual, Force);
-gsALMExploration<T>    explorer(&arcLength);
+gsALMCrisfield<T>          arcLength(Jacobian, ALResidual, Force);
+gsALMExplorationAdapter<T> access(&arcLength);
+gsALMExploration<T>        explorer(&access);
 explorer.options().setInt   ("MaxCurves",8);
 explorer.options().setInt   ("MaxPointsPerCurve",50);
 explorer.options().setReal  ("Length",1e-2);       // arc length of a seed curve

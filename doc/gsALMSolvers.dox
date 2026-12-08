@@ -12,7 +12,9 @@ The classes of this group are \ref gsALMBase (the base class, with the singular-
 detection, the extended-system singular-point solve and the branch switch), its methods
 \ref gsALMLoadControl, \ref gsALMRiks, \ref gsALMCrisfield and
 \ref gsALMConsistentCrisfield, the parallel \ref gsAPALM, and the landscape-exploration
-pair \ref gsALMExploration and \ref gsALMLandscape described below. Singular-point
+pair \ref gsALMExploration and \ref gsALMLandscape described below, together with the
+solver interface \ref gsALMExplorationSolver that the explorer drives and
+\ref gsALMExplorationAdapter, which puts a \ref gsALMBase solver behind it. Singular-point
 localization and classification are documented in \ref gsALMSolvers_SingularPoints; the
 two branch-switch mechanisms (the true emanating tangent, and its fallback) in
 \ref gsALMSolvers_BranchSwitching.
@@ -23,7 +25,18 @@ A single arc-length run follows one equilibrium curve. Obtaining a whole bifurca
 diagram means driving that solver in a loop -- step, stability check, singular-point
 computation, branch switch -- and book-keeping the curves it produces.
 \ref gsALMExploration automates exactly that loop on top of a caller-configured
-\ref gsALMBase solver: starting from one (or several) converged seed states it works off a
+arc-length solver, which it drives only through the interface \ref gsALMExplorationSolver.
+A \ref gsALMBase solver is put behind that interface by \ref gsALMExplorationAdapter. Neither
+the adapter nor the explorer owns what it is given, so the solver must outlive the adapter and
+the adapter the explorer:
+\code{.cpp}
+gsALMCrisfield<T>          arcLength(Jacobian, ALResidual, Force);
+gsALMExplorationAdapter<T> access(&arcLength);
+gsALMExploration<T>        explorer(&access);
+\endcode
+The solver's options stay the caller's to set: the explorer reads three of them (\c MaxIter,
+\c SingularPointComposite and \c Perturbation) through the interface and changes none.
+Starting from one (or several) converged seed states it works off a
 job queue, classifies each detected crossing as a turning (limit) point or a branch point,
 queues one branch-switch job per critical-mode sign, de-duplicates jobs and retraced
 sweeps, and assembles the result in a \ref gsALMLandscape. It is library code: it carries
@@ -55,7 +68,7 @@ Four properties govern how it is configured:
   it once per direction and may hold up to twice that many accepted points, plus the
   singular points stored on it, which the budget never counted.
 
-<b>Arc-length control: halve-on-failure by default, opt-in growth.</b> The shipped control
+<b>Arc-length control: halve-on-failure by default, opt-in growth.</b> The default control
 is halve-and-snap-back: a failed step halves the arc length, and the next accepted step
 snaps back to the sweep's base length (\c Length on a seed curve, \c SwitchLength on a
 branch curve). \c StepGrowth (default \c false, opt-in) replaces the snap-back with a
@@ -68,7 +81,7 @@ snap-back for a multi-step ramp, so read it as a smoother RECOVERY, not as an ac
 of a slow default (the default recovery is not slow -- it is immediate).
 \c StepGrowthIter (default \c -1, meaning half the solver's own \c MaxIter) sets the
 iteration-count threshold below which a step counts as "grew"; \c -1 follows pde2path's own
-convention \c dsinciter \c = \c imax/2 (\c stanparam.m), because this tree's \c MaxIter is a
+convention \c dsinciter \c = \c imax/2 (\c stanparam.m), because this library's \c MaxIter is a
 generous cap (default 100), not a target iteration count, and has no direct counterpart of
 pde2path's \c imax in this library.
 
@@ -100,9 +113,8 @@ exists, and no branch was followed. Such a point keeps its traced \c stability a
 WAS measured) rather than being reset to \c 0, which is exactly what makes \c stability
 usable as part of the certified-point filter below.
 
-\note A consumer written against an OLDER version of this library that filtered
-\c equilibrium \c == \c false to select genuine equilibria is now selecting the WRONG rows:
-that filter's polarity was a defect and has been corrected. The replacement selectors, in order
+\note \c equilibrium \c == \c false does not select genuine equilibria: it marks the
+detected-but-unrefined singular points described above. The selectors, in order
 of what they certify:
 - \c isBifurcation \c && \c stability \c == \c 0 -- a point produced by a converged,
   certified extended-system solve (whether or not \c SingularPointComposite made that solve
@@ -213,9 +225,11 @@ once \c BorderedMode makes the bordered chart runtime-selectable (see below). A 
 tuning \c SingularPointTestTol for the classification above should be aware it also governs
 that second, bordered-chart-only decision.
 
-<b>Provisional: the \c SingularPointTestTol default.</b> The default (\c 1e-4) is calibrated
-BY MEASUREMENT (see \c tasks/11-testtol-table.md) against 2-DOF unit fixtures and 1-D Bratu
-continuation drivers ONLY. Its behaviour at PDE scale -- large 2-D/3-D shell or solid
+<b>Provisional: the \c SingularPointTestTol default.</b> Home-made engineering constant: the
+default (\c 1e-4) is calibrated BY MEASUREMENT against the 2-DOF unit fixtures of
+\c unittests/gsALMSolvers_test.cpp (\c TEST(singular_point_test_is_scale_invariant)) and the
+1-D Bratu continuation driver \c example_ModifiedBratuExploration ONLY. The driver takes the
+candidate value through its \c --sptesttol flag and is run with \c OMP_NUM_THREADS=1. Its behaviour at PDE scale -- large 2-D/3-D shell or solid
 problems -- is UNEXAMINED: this is an open question, not a claim that the default is either
 known good or known bad there. A caller running such a problem should treat the default as
 provisional and cross-check any limit-vs-branch verdict against an independent signal, e.g.
@@ -224,7 +238,7 @@ CSV, described above).
 
 <b>The bordered-solve corrector (\c BorderedMode).</b> \ref gsALMCrisfield exposes, at
 runtime, which corrector chart \a gsALMCrisfield::step() uses: \c "Off" (default) never
-touches the bordered chart and is bit-neutral by construction; \c "Fallback" attempts the
+touches the bordered chart; \c "Fallback" attempts the
 usual elimination chart first and retries once with the bordered chart on failure;
 \c "Primary" attempts the bordered chart FIRST -- the references' own practice, both AUTO
 and pde2path use the bordered (n+1) solve as the corrector rather than a fallback -- and
@@ -239,11 +253,7 @@ before the retry and restored on failure -- the fourth member is required becaus
 stability is DERIVED from the indicator in the very call a failed retry also runs, so
 restoring the other three without it would leave the pair mutually inconsistent. The
 reported status is clamped to attempt 1's own status, so a retry can never be reported as
-WORSE than the attempt it replaces. The old switch \c BorderedFallback is a DEPRECATED
-ALIAS: left at its default \c false it does nothing; set \c true while \c BorderedMode is
-still at its own default \c "Off", it is mapped onto \c BorderedMode="Fallback" with a
-once-per-solver-object warning -- an explicitly non-\c "Off" \c BorderedMode always wins
-over the alias. \c BorderedSolver (default \c "LU") selects the sparse solver used for the
+WORSE than the attempt it replaces. \c BorderedSolver (default \c "LU") selects the sparse solver used for the
 bordered (n+1)x(n+1) system; it must pivot.
 
 \section gsALMSolvers_BranchSwitching Branch switching
@@ -311,7 +321,8 @@ hazard, since the replicated formula can silently diverge from \c switchBranch()
 is edited alone; and (3) \c BranchEscape's default resolution on the TANGENT path (below).
 \c BranchEscape (default \c -1, an explorer option) sets the Euler-predictor escape
 magnitude used to step off a resolved ABE tangent: \c -1 reuses the UNFLOORED fallback-nudge
-scale \f$1/\f$\c Perturbation directly from the solver's own options (consumer 3 above, and
+scale \f$1/\f$\c Perturbation read from the solver's own options through the interface
+member \c perturbation() (consumer 3 above, and
 NOT the floored value \c RetraceBallFloor may have applied to the fallback path -- the two
 paths can therefore disagree in magnitude even at \c BranchEscape's default); any positive
 value is used directly instead, and the option is inert on the fallback-nudge path itself.
@@ -320,8 +331,7 @@ value is used directly instead, and the option is inert on the fallback-nudge pa
 sound escape offset scales like \f$O(\sqrt{ds})\f$, not \f$O(ds)\f$ -- tying the escape
 magnitude to the arc length instead would drop the emanating branch entirely.
 
-\c RetraceBallFloor (default \c 0, disabled, so the shipped default is bit-identical to not
-having the option at all) floors the fallback-nudge branch job's absolute magnitude
+\c RetraceBallFloor (default \c 0: disabled, no floor is applied) floors the fallback-nudge branch job's absolute magnitude
 \f$1/\f$\c Perturbation against a multiple (margin) of the retrace-safety-net's own ball
 radius at the branch point. It exists because that ball radius scales with
 \f$\max(1,\|U^*\|)\f$ while the nudge magnitude \f$1/\f$\c Perturbation is ABSOLUTE: a
@@ -366,11 +376,7 @@ bisect-before-classify localization (\c bifdetec), the emanating-tangent constru
 (\c toolboxae.f90); its inline branch switch (a null-vector nudge, not a true emanating
 tangent) is the same family as this library's fallback nudge.
 
-[4] PyNCT -- an independent Python continuation code consulted during the same
-review.
-
-\note The design choices above were audited against auto-07p and pde2path, including
-divergences that were considered and NOT adopted.
+[4] PyNCT 0.1.0 (Python package \c pynct), D. Draelants -- an independent Python continuation code.
 
 */
 }

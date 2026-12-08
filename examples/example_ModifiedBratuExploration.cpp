@@ -14,7 +14,7 @@
     [0,1] is spectrally identical (same Neumann pencil eigenvalues) -- only the
     coordinate origin shifts, nothing measured here depends on it.
 
-    == Closed-form structure (derive-checked; drives every acceptance oracle) ==
+    == Closed-form structure (drives every acceptance oracle) ==
     Weak residual (test/trial space = the B-spline space, no elimination):
         R(psi,mu) = (Klap + lambda*M) * psi  -  mu*lambda * b(psi),
         b(psi)_i  = integral( exp(psi) * phi_i ),
@@ -44,15 +44,14 @@
       the explorer's +/- mode jobs give BOTH mirrors, which coincide in ||psi||).
       Thesis: B continues onward to curve C at mu ~ 0.03 (qualitative at our scope).
 
-    == Round 5: the STATE-DEPENDENT forcing callback (opt-in, --forcingCallback) ==
+    == The STATE-DEPENDENT forcing callback (opt-in, --forcingCallback) ==
     gsALMBase assumes a DEAD load: f = -dR/dLambda is the CONSTANT vector handed to the
     constructor. This problem violates that assumption exactly:
         R(psi,mu) = KplusLM*psi - mu*lambda*b(psi)   =>   -dR/dmu = lambda*b(psi),
     which DEPENDS on psi. The constructor argument Force = lambda*b(0) is therefore only a
     frozen representative; on a constant state psi == c the true load derivative is
     kappa*Force with kappa = exp(c). gsALMBase::setForcingFunction accepts the
-    consistent f(psi,mu) = lambda*b(psi); it is byte-identical when unset and --forcingCallback
-    is its first functional exercise anywhere in this plan.
+    consistent f(psi,mu) = lambda*b(psi); it changes nothing when unset.
 
     EXACT oracle for the callback itself (check 11, runs unconditionally, hard gate):
     on a constant state psi == c the partition of unity gives b(c*ones) = exp(c)*b(0)
@@ -72,7 +71,7 @@
     Gate (b) is the full check list re-run with the callback installed: movement there is
     PREDICTED (the extended system's FD block is missing d(K_T V)/dLambda once the load
     stiffness makes K_T depend on Lambda), and is characterised, not chased.
-    Callback OFF -- the default -- is byte-identical to round 4.
+    Callback OFF -- the default -- is the dead-load path.
 
     Skeleton: examples/example_BratuExploration.cpp (the 2D Bratu-Gelfand fold
     driver); this is its 1D / Neumann / fixed-lambda modified-Bratu sibling.
@@ -94,6 +93,7 @@
 #include <gsStructuralAnalysis/src/gsALMSolvers/gsALMRiks.h>
 #include <gsStructuralAnalysis/src/gsALMSolvers/gsALMCrisfield.h>
 #include <gsStructuralAnalysis/src/gsALMSolvers/gsALMExploration.h>
+#include <gsStructuralAnalysis/src/gsALMSolvers/gsALMExplorationAdapter.h>
 #include <gsStructuralAnalysis/src/gsALMSolvers/gsALMLandscape.h>
 
 using namespace gismo;
@@ -126,10 +126,9 @@ int main(int argc, char *argv[])
     //   eps >= 0.8  -> spread 0.505   (curve B).
     // The pitchfork amplitude grows like sqrt(mu*-mu), so the requirement is a nudge of
     // the order of B's own amplitude. tau = 1 (nudge 1.0) sits inside that basin with
-    // margin; the historic tau = 10 (nudge 0.1) is an order of magnitude too small -- it
-    // was never exposed before because no correctly-directed branch job ever ran.
+    // margin; tau = 10 (nudge 0.1) is an order of magnitude too small.
     real_t  tau        = 1.0;    // branch-switch nudge scale (Perturbation)
-    // Root cause (see header note): the unstable branch's tangent
+    // Why LU: the unstable branch's tangent
     // J = K - 5M is banded INDEFINITE, and SimplicialLDLT is
     // UNPIVOTED LDLT -> it silently mis-factorizes it, so the corrector diverges
     // from the EXACT c=1.5 seed. The pivoted "LU" (gsEigen::SparseLU) is the
@@ -147,13 +146,10 @@ int main(int argc, char *argv[])
     // limit-vs-branch test. The A-B crossing mode is the ZERO-MEAN cos mode; the classifier
     // needs enough sweeps to isolate it, otherwise |V.f|/|f| stays above the tolerance and
     // the crossing is misread as a LIMIT point (no branch job, check 5 FAILs).
-    // MEASURED on the current pipeline: the A-B crossing classifies BRANCH at the library
-    // default (20 sweeps), and even at --sptestit 5/7 the crossing reads BRANCH here (see
-    // the table) -- the sweep count is not the lever that determines the classification.
-    // These locals used to hard-code a LITERAL mirror of the
-    // library defaults (5 and 1e-6), which silently went stale the moment the library default
-    // changed and made every "default flags" run of this driver blind to a
-    // library-default change. They now start at the sentinel -1 (index_t) / -1.0 (real_t) --
+    // MEASURED: the A-B crossing classifies BRANCH at the library default (20 sweeps) and
+    // at --sptestit 5 and 7; the sweep count is not the lever that determines the
+    // classification.
+    // These locals start at the sentinel -1 (index_t) / -1.0 (real_t) --
     // values outside each option's valid range ([1,.] resp. [0,1]) -- and `solver->options()`
     // below is set ONLY when `cmd.getValues` actually overwrote the local away from -1, i.e.
     // only when --sptestit / --sptesttol was passed explicitly. With no flag, the
@@ -169,28 +165,23 @@ int main(int argc, char *argv[])
     // the LIBRARY default is 2, this driver hard-codes 1). See the long note
     // at the expl.options().setInt("BranchPoints",...) call for what each sign costs and
     // buys, and why 1 is NOT information-neutral at the A-C (even, mode-2) branch point.
-    // The default landscape is unchanged at 1;
     // 2 is opt-in and fits inside the default --maxCurves 8 (MEASURED; the job
     // queue is FIFO and gated by MaxCurves, and the budget ladder is in the same note).
     index_t branchPoints = 1;      // BranchPoints (1 = + mode only; 2 = both signs)
     bool    plot       = false;
-    // Verbose exploration output is ON by default (unchanged shipped behaviour; ctest runs
-    // these drivers with NO arguments). gsCmdLine::addSwitch XORs the bound variable
-    // (gsCmdLine.cpp:296-298), so a switch variable must start false -- binding the
-    // already-true `verbose` to --verbose is what used to make the flag SILENCE the driver.
+    // Verbose exploration output is ON by default (ctest runs these drivers with NO
+    // arguments). gsCmdLine::addSwitch XORs the bound variable,
+    // so a switch variable must start false -- binding the already-true `verbose` to
+    // --verbose would make the flag SILENCE the driver.
     bool    verbose    = true;   // resolved from the two switches below, after getValues
     bool    verboseFlag = false; // --verbose : explicit ON (wins over --quiet)
     bool    quietFlag   = false; // --quiet   : turn the default verbose output OFF
-    // State-dependent forcing callback. OPT-IN; the default path must stay
-    // bit-identical to the dead-load path (its CSV md5 is this driver's only bit-level
-    // regression net).
+    // State-dependent forcing callback. Opt-in; unset, the dead-load path is taken.
     bool    useForcingCallback = false; // install f(psi,mu) = -dR/dmu = lambda*b(psi)
     index_t gateSteps  = 200;    // max ATTEMPTED steps in the gate-(a) fold-rounding loop
-    // Diagnostic additions for measuring SingularPointComposite's never-converged
-    // behaviour. All three
-    // default to the shipped behaviour: solverVerbose/spComposite start false (gsCmdLine::
-    // addSwitch XORs the bound bool, gsCmdLine.cpp:296-298), and spTolB's default is the
-    // SAME 1e-4 literal it replaces below, so a bare run is unchanged.
+    // Diagnostic switches for SingularPointComposite. solverVerbose/spComposite start
+    // false (gsCmdLine::addSwitch XORs the bound bool); spTolB
+    // defaults to 1e-4.
     bool    solverVerbose = false; // print gsALMBase's per-iteration extended-solve residual table (Verbose)
     bool    spComposite   = false; // SingularPointComposite ON for the EXPLORATION-path extended solve
     real_t  spTolB     = 1e-4;     // SingularPointComputeTolB (bisection tol, 0=off)
@@ -232,7 +223,7 @@ int main(int argc, char *argv[])
                             "literal it replaces (diagnostic default)", spTolB);
     try { cmd.getValues(argc,argv); } catch (int rv) { return rv; }
 
-    // --verbose wins over --quiet; neither flag => the shipped default (verbose ON).
+    // --verbose wins over --quiet; neither flag => verbose ON.
     verbose = verboseFlag || !quietFlag;
 
     // Guard the library constraint: Determinant stability only works with
@@ -255,7 +246,6 @@ int main(int argc, char *argv[])
         if (!ok) allOk = false;
     };
     // Soft check: reported as a FINDING but does NOT flip the process exit code.
-    // Granted (by the task) ONLY to the extended on-PDE fold solve (check 4).
     auto softReport = [](bool ok, const std::string & msg)
     {
         gsInfo << (ok ? "[ OK ] " : "[FIND] ") << msg
@@ -321,8 +311,7 @@ int main(int argc, char *argv[])
     // Partition-of-unity sanity check: Force is ALREADY multiplied by lambdaFixed
     // above, so the basis-sum identity is Force.sum()/lambdaFixed == 1.0 (the unit-interval
     // length), NOT Force.sum() == 1.0. A mismatch would mean the basis count or the assembly is
-    // not what the ForceNorm derivation below assumes. Measurement only -- this is intentionally
-    // NOT a report()/softReport() clause (this check must not add an acceptance criterion).
+    // not what the ForceNorm derivation below assumes. Measurement only; not an acceptance clause.
     const real_t partitionOfUnity = Force.sum() / lambdaFixed;
     gsInfo << "Partition-of-unity check: Force.sum()/lambdaFixed = " << partitionOfUnity
            << " (deviation from 1.0 = " << (partitionOfUnity - (real_t)1) << ")\n";
@@ -393,7 +382,7 @@ int main(int argc, char *argv[])
         return true;
     };
 
-    // Round-5 CONSISTENT load derivative f(psi,mu) = -dR/dmu = lambda*b(psi).
+    // CONSISTENT load derivative f(psi,mu) = -dR/dmu = lambda*b(psi).
     // b(psi) is the very vector ALResidual already assembles, so this reuses that single
     // expression (and its cwiseMin(30) exp-overflow guard) rather than opening a second
     // code path for b. It is deliberately mu-INDEPENDENT: R is affine in mu.
@@ -444,7 +433,7 @@ int main(int argc, char *argv[])
         if (!allOk) { gsInfo << "Aborting: FD gate failed.\n"; return EXIT_FAILURE; }
     }
 
-    // ------------- (11) MANDATORY forcing-callback identity gate (round 5) -------
+    // ------------- (11) MANDATORY forcing-callback identity gate -------
     // ANTI-FOOTGUN. gsStructuralAnalysisOps<T>::ALForce_t and ALResidual_t are the SAME
     // C++ type, so setForcingFunction(ALResidual) compiles silently and produces garbage.
     // This gate is the only thing between that mistake and every number gate (a)/(b)
@@ -508,7 +497,7 @@ int main(int argc, char *argv[])
         report(R.norm() <= 1e-10, "constant c=1.5 is an exact discrete equilibrium (||R|| <= 1e-10)");
     }
 
-    // (2b) Corrector-isolation probe (round-2 root cause): a PLAIN fixed-mu Newton
+    // (2b) Corrector-isolation probe: a PLAIN fixed-mu Newton
     // solve from a PERTURBED c=1.5 state, using a direct pivoted LU factorization
     // of the INDEFINITE tangent J = K - 5M. If plain Newton converges quadratically
     // back to the constant state, the linear solver AND the Jacobian are sound on
@@ -648,7 +637,7 @@ int main(int argc, char *argv[])
                         // A failed step leaves (m_U,m_L,m_Uprev,m_Lprev,arc length) untouched
                         // (iterationFinish() is only reached on convergence), so replaying it
                         // with Verbose ON reproduces it EXACTLY and prints the per-iteration
-                        // Riks table -- the evidence the honest-BLOCKED clause asks for.
+                        // Riks table.
                         firstFailShown = true;
                         gsInfo << "  [" << tag << "] FIRST non-converged step from mu = "
                                << std::setprecision(10) << Lold << ", c_est = "
@@ -745,18 +734,15 @@ int main(int argc, char *argv[])
         // At the default dMu = 0.02 that is 1.84e-5 -- consistent with the "dc ~ 0.023 to see
         // 1/e to 1e-4" statement above, which is the same relation read the other way round.
         //
-        // THE BOUND SCALES AS dMu^2; THE CONSTANT 1e-4 DID NOT -- it froze the default step
-        // size into the gate and trips at dMu = sqrt(8e*1e-4) = 0.0466. MEASURED on this
+        // THE BOUND SCALES AS dMu^2, so a fixed 1e-4 would trip at
+        // dMu = sqrt(8e*1e-4) = 0.0466. MEASURED on this
         // driver (OMP_NUM_THREADS=1, --forcingCallback --sptestit 7):
         //     -L 0.08 : ON dev 1.205e-4, post-fold pts 15, min arc length 0.08 (never
         //               halved), no stall -- the callback arm demonstrably ROUNDS the fold,
-        //               the dead-load control does not (dev 0.02643, 0 post-fold points),
-        //               and yet the gate printed "FAILED (the consistent forcing does NOT
-        //               round the fold)". The bound at that step is 2.943e-4, so the
-        //               measurement respects the derivation and only the frozen constant
-        //               was wrong.
+        //               the dead-load control does not (dev 0.02643, 0 post-fold points).
+        //               The bound at that step is 2.943e-4.
         //     -L 0.06 : ON dev 3.77e-5 against a bound of 1.655e-4 -- passes either way.
-        // The 1e-4 floor is retained so the default path and every finer step are unchanged.
+        // 1e-4 is kept as a floor.
         // WIDENING IS SAFE: a false [ OK ] needs roundedOn AND !roundedOff and clause (i)
         // enters BOTH arms, so loosening it can only ADD to roundedOff -- turning a PASS
         // into a softReport'ed INCONCLUSIVE, never manufacturing attribution. Clause (ii)
@@ -782,9 +768,8 @@ int main(int argc, char *argv[])
         // THREE-WAY outcome, encoded in the boolean handed to the reporter -- NOT just in
         // the message. PASS requires the callback arm to round the fold AND the frozen
         // -Force control NOT to: if both round, the outcome is not attributable to the
-        // callback and is INCONCLUSIVE, which must never be printed as [ OK ]. Dormant as
-        // long as the control stalls, but a future session that changes a default must not
-        // be told "OK" by a check whose premise has silently dissolved.
+        // callback and is INCONCLUSIVE, which must never be printed as [ OK ]. A changed
+        // default must not be reported OK by a check whose premise does not hold.
         const bool gatePass = roundedOn && !roundedOff;
         const bool gateInconclusive = roundedOn && roundedOff;
         const std::string verdict =
@@ -797,8 +782,7 @@ int main(int argc, char *argv[])
         const std::string gateMsg = "gate (a): Riks + consistent state-dependent forcing "
                                     "ROUNDS the fold at 1/e -- VERDICT: " + verdict;
         // PASSED -> hard [ OK ]; FAILED -> hard [FAIL] (exit 1); INCONCLUSIVE -> [FIND], a
-        // documented non-pass that does not fail the run (the task grants all three as
-        // acceptable OUTCOMES, but only the first is a pass).
+        // documented non-pass that does not fail the run.
         if (gateInconclusive) softReport(false, gateMsg);
         else                  report(gatePass, gateMsg);
     }
@@ -819,31 +803,25 @@ int main(int argc, char *argv[])
     // TolF is the corrector's RELATIVE force tolerance, ||R||/(|mu| ||f||). Check (7) below
     // accepts ||R|| <= 1e-6*max(1,|mu| ||f||) at every stored point, and here
     // |mu| ||f|| ~ 0.48 < 1, so that acceptance bound is ||R|| <= 1e-6, i.e. a relative
-    // 2.1e-6 -- three orders TIGHTER than the library default TolF = 1e-3 the driver used
-    // to configure. Asking a solver for 1e-3 and then asserting 1e-6 is an internally
+    // 2.1e-6 -- three orders TIGHTER than the library default TolF = 1e-3. Asking a
+    // solver for 1e-3 and then asserting 1e-6 is an internally
     // inconsistent configuration, so TolF is set here to 1e-7 (an order of margin on
-    // 2.1e-6) and check (7) now rests on a configured tolerance rather than on how far
-    // past its tolerance Newton happens to overshoot.
-    // CONTROL RUN: this is hygiene, not a result. With TolF left at 1e-3 the landscape,
-    // the marked branch mu and every residual ratio below are IDENTICAL -- RE-MEASURED
-    // against the shipped configuration at --sptestit 7: 3 curves / 71 points,
-    // mu = 0.2724240767 (|dev| = 1.113e-05), certified worst ratio 1.460508833e-07, and
-    // the landscape CSV comes out BYTE-IDENTICAL to the shipped run's, not merely equal
-    // in these summary numbers. Plain Newton on this problem lands at ~1e-13 relative,
-    // far past either threshold. The CSV md5 moving is therefore attributable to tau and
-    // the branch-job direction alone.
+    // 2.1e-6) and check (7) rests on a configured tolerance rather than on how far
+    // past its tolerance Newton happens to overshoot. The library default TolF = 1e-3
+    // gives the same landscape and the same residual ratios, because plain Newton on
+    // this problem lands at ~1e-13 relative, far past either threshold.
     solver->options().setReal  ("TolF",1e-7);
     solver->options().setInt   ("MaxIter",30);
     solver->options().setReal  ("SingularPointComputeTolE",1e-8);
     solver->options().setReal  ("SingularPointComputeTolB",spTolB); // bisection ON
-    // (C.1b unpinning): only override when the flag was actually given (local left
+    // Override only when the flag was given (local left
     // at its sentinel), so a bare invocation is governed by the library default set inside
     // solver's own constructor -- see the sentinel note at the spTestIt/spTestTol declaration.
     if (spTestTol >= (real_t)0) solver->options().setReal("SingularPointTestTol",spTestTol);
-    if (spTestIt  >= 0)         solver->options().setInt ("SingularPointTestIt",spTestIt);  // round-4: isolate the cos mode
+    if (spTestIt  >= 0)         solver->options().setInt ("SingularPointTestIt",spTestIt);  // inverse-power sweeps that isolate the cos mode
     solver->options().setReal  ("Perturbation",tau);
     if (method==2) { solver->options().setInt("AngleMethod",0); solver->options().setReal("Scaling",0.0); }
-    // Diagnostic (SingularPointComposite never-converged measurement): Verbose defaults
+    // Diagnostic switches: Verbose defaults
     // false, reproducing the library default on a bare run (getOptions() reads Verbose at
     // gsALMBase.hpp:154, so a later set would be a no-op -- this is set BEFORE applyOptions()).
     // spComposite defaults false (guarded `if`, mirroring the sentinel pattern above), so a
@@ -859,8 +837,7 @@ int main(int argc, char *argv[])
     // probe (~:1041) flips this switch to true on the SAME `solver` object for its own,
     // unrelated extended-solve demonstration. Reading options().getSwitch(...) from inside
     // check (7) itself would silently pick up the probe's leftover value instead of the value
-    // that actually governed the stored landscape points -- see gismo:advisor's finding on
-    // this task.
+    // that actually governed the stored landscape points.
     const bool spCompositeAtExploration = solver->options().getSwitch("SingularPointComposite");
     // GATE (b): install the CONSISTENT load derivative on the explorer's solver. Movement
     // in the singular-point refinement below is PREDICTED, not a defect: with a callback
@@ -879,12 +856,13 @@ int main(int argc, char *argv[])
     std::string dirname = "ModifiedBratuResults";
     gsFileManager::mkdir(dirname);
 
-    gsALMExploration<real_t> expl(solver);
+    gsALMExplorationAdapter<real_t> access(solver);
+    gsALMExploration<real_t> expl(&access);
     expl.options().setInt   ("MaxCurves",maxCurves);
     expl.options().setInt   ("MaxPointsPerCurve",maxPoints);
     expl.options().setReal  ("Length",dMu);
     expl.options().setReal  ("SwitchLength",switchLen);
-    // C.7: RetraceBallFloor floors the FALLBACK-NUDGE branch-job's absolute
+    // RetraceBallFloor floors the FALLBACK-NUDGE branch-job's absolute
     // magnitude 1/Perturbation at margin*retraceThreshold()*max(1,||Ustar||) -- the
     // SAME normalization isRetrace's own ball uses -- so a nudge tuned at one (low
     // state-norm) branch point still clears the retrace ball at a HIGHER state-norm
@@ -901,35 +879,29 @@ int main(int argc, char *argv[])
     // other number tuned on a different benchmark that has no more claim to
     // universality. Setting it HERE, next to this driver's own SwitchLength/Length/tau,
     // keeps the derivation and its justification together at the one locus it is
-    // actually valid for; the same unpinning approach is the precedent for a driver
-    // supplying its own calibrated value rather than leaning on an unjustified library
-    // default.
+    // actually valid for.
     expl.options().setReal  ("RetraceBallFloor",1.2458);
     // BranchPoints counts critical-mode SIGNS, and each sign spawns exactly ONE job, which
     // gsALMExploration<T>::traceCurve sweeps in BOTH arc-length directions into a single
     // curve. So 1 here means ONE job at the A-B point, with two LEGS: mu down (where the
     // branch-direction probe below finds curve B) and mu up (which lands back on the
     // constant branch A).
-    //   ** The mu-up leg is REWOUND, not stored. ** It is a SWEEP of the child curve now,
+    //   ** The mu-up leg is REWOUND, not stored. ** It is a SWEEP of the child curve,
     // not a curve of its own, so the C_start test can discard it without costing the genuine
     // leg the other sweep found -- which is exactly why it can act at all. MEASURED on the
-    // default run (--sptestit 7, OMP_NUM_THREADS=1, verbose), the measured baseline
-    // (post the `stepsTaken >= startSteps` fix): the landscape is 3
-    // curves / 72 points (0(20)/1(32)/2(20)) where the one-curve-per-direction code stored 5
-    // curves / 92 -- the 20 removed rows ARE that leg.
-    //   WHY it now fires, from the library's own contract. gsALMExploration<T>::isRetrace is
+    // default run (--sptestit 7, OMP_NUM_THREADS=1, verbose): 3 curves / 72 points
+    // (0(20)/1(32)/2(20)); the 20 rows of the mu-up leg are not stored.
+    //   WHY it fires, from the library's own contract. gsALMExploration<T>::isRetrace is
     // a point-to-STORED-POINT test against a DISCRETE sample of the other curves, not a
-    // distance-to-locus test. The same fix changed the CALLER's evaluation cadence:
-    // it is no longer evaluated once, at StartSteps, but at EVERY accepted step from StartSteps
-    // onward against the same StartSteps-anchored threshold (the C_start block just above
-    // does not stop testing after the first pass) -- see the RetraceTol paragraph of
+    // distance-to-locus test. The caller evaluates it at EVERY accepted step from StartSteps
+    // onward against the same StartSteps-anchored threshold -- see the RetraceTol paragraph of
     // gsALMExploration's class documentation and gsALMExploration<T>::retraceThreshold(),
     // which are the current statements of this contract. The knob it reads is RetraceTol (via
     // retraceThreshold()), NOT DedupTol: DedupTol is the branch-JOB dedup scope only. The
     // threshold is not the bare tolerance either -- retraceThreshold() scales it by
     // sqrt(StartSteps*SwitchLength/Length), which here (3, 0.005, 0.02) is 0.866, so the
     // EFFECTIVE threshold is 8e-2*0.866 = 6.93e-02.
-    //   MEASURED (from landscape.h5, back when this leg was kept for its full budget): for
+    //   MEASURED (from landscape.h5, with the mu-up leg kept for its full budget): for
     // the mu-up leg, min over the OTHER curves' stored points of
     // max( ||U-U_p||/max(1,||U_p||), |L-L_p|/max(1,|L_p|) ) -- the isRetrace predicate itself
     // -- is 2.99e-02 at the StartSteps point, i.e. a factor 2.3 BELOW the 6.93e-02 threshold,
@@ -938,14 +910,10 @@ int main(int argc, char *argv[])
     // the geometric centre of that window by construction. (The child's points sit BETWEEN
     // the parent's, roughly half a parent grid step away, because SwitchLength = Length/4 --
     // which is why the tolerance has to be this loose and cannot be a job-comparison scope.)
-    //   THE COUPLING THAT WOULD HAVE BLOCKED THIS IS GONE. Raising the tolerance from the
-    // driver alone would be impossible if the explorer derived its no-progress guard as
-    // moveTol = DedupTol*1e-2: at DedupTol = 3.5e-02 that guard would also reject the
-    // near-stalled steps with which the upper-fold seed curve brackets mu = 1/e, and that
-    // curve would lose its last TWO points (the rows mu = 0.367879 at ||U|| = 5.83463 and
-    // 5.83350; at 7e-02 it would lose four). MoveTol is instead
-    // its own option (default 1e-6 = the same derived value), the retrace test has its
-    // own RetraceTol, and both fold-bracketing rows are present in the shipped landscape.
+    //   MoveTol (default 1e-6) and RetraceTol are independent options, so the retrace
+    // tolerance can be loose without rejecting the near-stalled steps with which the
+    // upper-fold seed curve brackets mu = 1/e (rows mu = 0.367879 at ||U|| = 5.83463 and
+    // 5.83350); both rows are present in the landscape.
     //   WHY THE DEFAULT IS 1, AND EXACTLY HOW FAR THAT IS JUSTIFIED. At the A-B point the
     // critical mode is mode 1, which is ODD under the domain reflection, so curve B is a
     // MIRROR pair: the -mode leg is the reflection of the +mode leg and coincides with it
@@ -953,7 +921,7 @@ int main(int argc, char *argv[])
     // two more curves against MaxCurves plus an extra exp-blowup job.
     //   ** That argument does NOT extend to the A-C point. **
     // The A-C critical mode is mode 2, which is
-    // EVEN under the reflection (64-report: parity ||v - rev(v)|| = 1.9e-14, MEASURED), so
+    // EVEN under the reflection (parity ||v - rev(v)|| = 1.9e-14, MEASURED), so
     // the two sides of that pitchfork are NOT reflections of one another: one is a WELL
     // (centre 4.46, ends 7.57) and the other a BUMP (centre 7.57, ends 4.46), i.e. genuinely
     // different solution FIELDS. ** They do, however, agree in ||psi||: ** they are half-period
@@ -961,11 +929,11 @@ int main(int argc, char *argv[])
     // so their L2 norms coincide to 2e-07 relative (MEASURED). Only the PROFILE
     // separates them -- no norm can. With BranchPoints=1
     // only the + sign is ever nudged (gsALMExploration<T>::traceCurve loops
-    // `for (s = 0; s < branchPoints; ++s)` with `sign = (s == 0) ? +1 : -1`, symbol anchor),
+    // `for (s = 0; s < branchPoints; ++s)` with `sign = (s == 0) ? +1 : -1`),
     // so exactly one side of the A-C pitchfork is reachable at the default. --branchPoints 2
     // exposes the other.
     //   ** BUDGET NOTE for --branchPoints 2. ** gsALMExploration<T>::solve consumes a FIFO
-    // job queue under `while (!queue.empty() && nCurves() < maxCurves)` (symbol anchor), and
+    // job queue under `while (!queue.empty() && nCurves() < maxCurves)`, and
     // each sign queues ONE job -- swept in both arc-length directions -- i.e. 2 jobs per
     // singular point, in the order (+) (-). The merged seed curve crosses BOTH the A-B and
     // the A-C point in one trace, so the configuration that exposes A-C
@@ -974,8 +942,7 @@ int main(int argc, char *argv[])
     //   MEASURED --maxCurves ladder for that configuration: 4 -> 4 curves / 92 points
     // (starved), 5 -> 5 / 112 (starved), 6 -> 6 / 132, and 7/8/10/12/20 all reproduce
     // 6 / 132 byte-for-byte. So --maxCurves >= 6 is the requirement and the DEFAULT 8
-    // already meets it; a requirement of >= 16 would belong to the era of
-    // 4 jobs per singular point and would only waste queue headroom now. (At the plain
+    // already meets it. (At the plain
     // default tolerances --branchPoints 2 finds only the A-B point and saturates at
     // 4 curves / 91 points, unchanged from --maxCurves 8 up to 20.)
     expl.options().setInt   ("BranchPoints",branchPoints);
@@ -1041,16 +1008,14 @@ int main(int argc, char *argv[])
             { idxBackward = idxUpperFold; idxUpperFold = c; }
             else idxBackward = c;
         }
-        // ONE-CURVE-PER-SEED: the two arc-length directions are no longer two curve
-        // objects. gsALMExploration<T>::traceCurve owns the curve and calls traceSweep
-        // once per direction (symbol anchor), reverting the first sweep's block, so the
-        // c=1.5 seed produces a SINGLE curve reading far(mu up) -> seed -> far(mu down).
-        // The loop above then finds only ONE non-rest seed curve and leaves idxBackward
-        // at -1, which silently skipped the inertia scan below and blanked two table rows.
-        // The backward leg is now a point RANGE inside the merged curve, not a curve --
-        // but BOTH consumers of idxBackward are whole-curve reductions that select that
-        // range for free (see the justifications at each of them), so pointing idxBackward
-        // at the merged curve is EXACT, not an approximation, and no per-half index
+        // gsALMExploration<T>::traceCurve owns one curve per seed and calls traceSweep
+        // once per direction, reverting the first sweep's block, so the
+        // c=1.5 seed yields a SINGLE curve reading far(mu up) -> seed -> far(mu down).
+        // The loop above finds one non-rest seed curve and leaves idxBackward at -1.
+        // The backward leg is a point range inside the merged curve, not a curve;
+        // BOTH consumers of idxBackward are whole-curve reductions that select that
+        // range (see the justifications at each of them), so pointing idxBackward
+        // at the merged curve is EXACT and no per-half index
         // arithmetic is needed. This fires only when the loop above found no second seed
         // curve: at size 0 it assigns -1 to -1 (no-op, the -m 2 landscape), at size >= 2
         // idxBackward is already >= 0, so a genuine second seed curve is never overwritten.
@@ -1203,14 +1168,12 @@ int main(int argc, char *argv[])
     // c~1.987). This documents WHETHER the branch point was TRACED THROUGH, using an
     // INDEPENDENT computation -- the dense eigensolve below is this driver's own, not the
     // explorer's.
-    //   IT IS A CORROBORATION, NOT A COMPLAINT. Round 3 recorded that the explorer's
-    // detection fired on a min-eigenvalue SIGN flip, which cannot see a bifurcation on an
-    // already-unstable branch (min eigenvalue = the constant mode, negative throughout;
-    // only the COUNT changes). That is history: gsALMExploration<T>::traceSweep detects on
+    //   The scan corroborates the explorer: gsALMExploration<T>::traceSweep detects on
     // a change of the negative-eigenvalue count -- the same inertia signal this scan uses
-    // -- and on the default run it DOES mark the A-B crossing (check (5) below reports the
-    // marked mu). So the scan and the explorer agree here, and the printed lines must not
-    // claim otherwise.
+    // -- and on the default run it marks the A-B crossing (check (5) below reports the
+    // marked mu). A min-eigenvalue SIGN flip would not see a bifurcation on an
+    // already-unstable branch (min eigenvalue = the constant mode, negative throughout;
+    // only the COUNT changes).
     //
     // Consumer 1 of idxBackward. Under one-curve-per-seed idxBackward is the MERGED
     // curve, and scanning it WHOLE is exact rather than a compromise: mu decreases
@@ -1253,15 +1216,10 @@ int main(int argc, char *argv[])
             }
             prevNeg = neg; muLo = p.L; e2Lo = e2;
         }
-        // "backward LEG", not "backward curve": under one-curve-per-seed the id below is
-        // the merged both-directions curve, and calling it the backward curve would assert
-        // something false about it.
-        //   BOTH lines are GUARDED on tracedThroughBP. Printing "tangent negatives 1->2"
-        // and "TRACED THROUGH" unconditionally asserted the scan's conclusion whenever the
-        // classifier had merely found a curve to scan: MEASURED at --sptestit 7 -N 3, where
-        // the pre-guard code printed both of them next to "interpolated A-B branch mu = 0"
-        // while the softReport below correctly read [FIND] -- three lines, two of which
-        // contradicted the third.
+        // "backward leg", not "backward curve": the id below is the merged
+        // both-directions curve. Both lines are guarded on tracedThroughBP, so the
+        // conclusion is printed only when found (MEASURED at --sptestit 7 -N 3: no
+        // crossing, the softReport below reads [FIND]).
         if (tracedThroughBP)
         {
             gsInfo << "Inertia scan (backward leg, curve " << idxBackward << "): tangent negatives 1->2; "
@@ -1310,10 +1268,9 @@ int main(int argc, char *argv[])
     // (6) Curve B exists: a child curve (parent != -1) with >=5 points whose last
     // point is NON-constant (max_i U - min_i U >= 0.1).
     //
-    // BOTH numbers were frozen constants compared against quantities that -N and
-    // --switchLen set, and BOTH were reachable defects:
-    //   * ">= 5 points": MaxPointsPerCurve caps children too, so at -N < 5 no branch job,
-    //     however correct, could satisfy it. Fixed by capping the requirement at -N.
+    // Both thresholds depend on -N and --switchLen:
+    //   * ">= 5 points": MaxPointsPerCurve caps children too, so the requirement is
+    //     capped at -N.
     //   * "spread >= 0.1": the last point's amplitude is the PITCHFORK amplitude, which
     //     grows as sqrt(mu* - mu), and the branch job travels nPts*switchLen in arc length
     //     from the branch point, so
@@ -1325,22 +1282,20 @@ int main(int argc, char *argv[])
     //        switchLen 2e-4           nPts 20 -> 0.4519      -N  6 -> 1.2677
     //        switchLen 5e-5           nPts 20 -> 0.2262      -N  4 -> 1.0249
     //        switchLen 1e-5           nPts 20 -> 0.1033
-    //        switchLen 5e-6           nPts 20 -> 0.0749  <== FAILED the frozen 0.1
-    //        switchLen 1e-5, -N 6             -> 0.0571  <== FAILED the frozen 0.1
-    //        switchLen 1e-6           nPts 20 -> 0.0390  <== FAILED the frozen 0.1
+    //        switchLen 5e-6           nPts 20 -> 0.0749  <== below 0.1
+    //        switchLen 1e-5, -N 6             -> 0.0571  <== below 0.1
+    //        switchLen 1e-6           nPts 20 -> 0.0390  <== below 0.1
     //     In each of those three the child curve IS curve B -- its spread is 6 to 12 orders
     //     above the OTHER population, the child that fell back onto the constant branch A
-    //     (measured 3.6e-15 .. 9.6e-10 in the same runs) -- and yet check (6) hard-FAILed
-    //     and the process exited 1.
+    //     (measured 3.6e-15 .. 9.6e-10 in the same runs).
     // The threshold therefore scales with the reach the branch job was GIVEN, per curve and
     // from the points actually traced (not from -N, which is only an upper bound):
-    //       spreadTol = 0.1 * sqrt( nPts*switchLen / 0.1 ),  capped at the historical 0.1,
-    // where the reference reach 0.1 = 20*0.005 is exactly the DEFAULT -N * --switchLen at
-    // which the 0.1 was calibrated -- so the default is unchanged, by construction. The
+    //       spreadTol = 0.1 * sqrt( nPts*switchLen / 0.1 ),  capped at 0.1,
+    // where the reference reach 0.1 = 20*0.005 is the default -N * --switchLen. The
     // discrimination survives: the ratio of a genuine B spread to spreadTol is
     // C*sqrt(0.1)/0.1 ~ 23 at EVERY reach (both sides scale as sqrt), while the fell-back
     // population stays 6+ orders below it. And it does not paper over real failures:
-    // --tau 10 (the historic, too-small nudge) still yields two constant children
+    // --tau 10 (a too-small nudge) yields two constant children
     // (spread 6.7e-15, 8.0e-15) and check (6) still hard-FAILs.
     //   FLOOR 1e-6, so the check can never become UNFAILABLE: at --switchLen 0 the scaled
     // tolerance would be 0 and "spread >= 0" would accept the constant-branch child this
@@ -1351,20 +1306,14 @@ int main(int argc, char *argv[])
     // C*sqrt(nPts*switchLen) drops below 1e-6 only for nPts*switchLen < 2e-14.
     // The two curve-B criteria are declared HERE, at function scope, because the ParaView
     // export at the end of this file must select on EXACTLY the same criteria that check (6)
-    // accepts on. They were two independent copies of the same two literals, so the
-    // scaling above left the export behind: at --switchLen <= 1e-5 --plot check
-    // (6) passed while the literal 0.1 in the export block silently skipped every curve and
-    // nothing was written (MEASURED before this change: --switchLen 5e-6 --plot -> check (6)
-    // [ OK ] with spread 0.0749 >= 0.00316, 0 files exported). One definition, two uses.
+    // accepts on.
     //
-    // MaxPointsPerCurve (-N) caps EVERY curve, children included, so a fixed ">= 5 points"
-    // is structurally impossible at -N < 5: no branch job, however correct, could ever
-    // satisfy it. Cap the requirement by what -N permits.
+    // MaxPointsPerCurve (-N) caps EVERY curve, children included, so the ">= 5 points"
+    // requirement is capped by what -N permits.
     const index_t minChildPts = math::min((index_t)5, maxPoints);
     // Per-child non-constancy threshold; the derivation, the measured C = 7.15..8.72 law and
     // the two floors are documented in the block above.
-    //   reachRef = 20*0.005 = the DEFAULT -N * --switchLen, the reach at which the historical
-    //   0.1 was calibrated -- so the default is unchanged by construction.
+    //   reachRef = 20*0.005 = the DEFAULT -N * --switchLen.
     auto curveBSpreadTol = [&switchLen](size_t nPts) -> real_t
     {
         const real_t reachRef = 0.1;
@@ -1396,8 +1345,8 @@ int main(int argc, char *argv[])
             // (6a) A child whose last point is CONSTANT to within the SAME two-population
             // threshold that check (6) uses to accept curve B is, by that same
             // discrimination, a leg that fell back onto the constant branch A -- i.e. a
-            // RETRACE of its parent that the C_start dedup did not remove. No new constant
-            // is introduced: this is the SPREAD HALF of check (6)'s accept predicate,
+            // RETRACE of its parent that the C_start dedup did not remove. This
+            // is the SPREAD HALF of check (6)'s accept predicate,
             // inverted, read off the identical spread/spreadTol pair printed on the line
             // above. It is deliberately NOT gated on minChildPts as check (6) is -- a SHORT
             // constant child is still not a distinct solution locus -- and EMPTY children
@@ -1421,15 +1370,11 @@ int main(int argc, char *argv[])
         report(nBranchB >= 1, "curve B exists: >=1 non-constant child curve with >="
                + std::to_string(minChildPts) + " points");
 
-        // (6a) Surviving retraces -- PROMOTED to a HARD check (was softReport). The
-        // DedupTol/moveTol coupling that made a fell-back child unremovable from this driver is
-        // GONE (see the BranchPoints note above -- MoveTol and RetraceTol are separate options
-        // now, and the C_start `>=` fix rewinds every fell-back leg at the default). A
-        // survivor here now means gsALMExploration<T>::retraceThreshold() did not fire on that
+        // (6a) Surviving retraces (hard check). A survivor means
+        // gsALMExploration<T>::retraceThreshold() did not fire on that
         // leg -- either it genuinely left the parent branch far enough to clear the threshold,
         // or the run's Perturbation/RetraceTol put it outside the calibrated window -- and
-        // either way it is a distinct-solution-locus claim the dedup exists to retire; with
-        // that fix in place a survivor is a driver defect, not a configuration finding.
+        // either way it is a distinct-solution-locus claim the dedup exists to retire.
         //
         // One predicate, not two: "no surviving retrace" and "no child below its own spread
         // threshold" are the SAME predicate. nFellBack counts exactly the children with
@@ -1438,7 +1383,7 @@ int main(int argc, char *argv[])
         // second, independently introduced threshold here.
         //
         // Gate on the NUMERATOR (nFellBack) only, never on the denominator (nBranchCurves).
-        // "0 of 0" (a configuration that grows no child curve at all, e.g. -m 2, oracle f) must
+        // "0 of 0" (a configuration that grows no child curve at all, e.g. -m 2 --sptestit 7) must
         // print [ OK ] without asserting anything about a dedup that never ran there -- the
         // vacuity clause below exists for exactly that reading, and is why the gate does NOT
         // require nBranchCurves > 0. This is not a hole: the OTHER way "0 of 0" could arise --
@@ -1454,8 +1399,8 @@ int main(int argc, char *argv[])
         std::string dedupMsg;
         if (nFellBack == 0)
         {
-            // Positive polarity (requirement (b)): must not claim more than the clause tests
-            // (requirement (d)) -- no claim that curve B survived, no claim the dedup ran
+            // The message must not claim more than the clause tests --
+            // no claim that curve B survived, no claim the dedup ran
             // unless nBranchCurves > 0.
             dedupMsg = "no child curve survived as a retrace of the constant branch A (0 of "
                      + std::to_string(nBranchCurves) + " child curve(s)"
@@ -1463,8 +1408,8 @@ int main(int argc, char *argv[])
                         ? ")"
                         : ", last-point spread >= its per-curve threshold on every child)");
             if (nBranchCurves == 0)
-                // Requirement (c): kept verbatim -- this exact substring is what keeps oracle
-                // f's "0 of 0" from reading as an assertion about a dedup that never ran.
+                // This substring marks the "0 of 0" case as vacuous, so it does not read
+                // as an assertion about a dedup that never ran.
                 dedupMsg += " (vacuous: this configuration grew no child curve)";
         }
         else
@@ -1477,15 +1422,10 @@ int main(int argc, char *argv[])
         }
         report(nFellBack == 0, dedupMsg);
 
-        // An earlier diagnosis found oracle c (--forcingCallback) BLOCKED --
-        // basin selection at the branch-switch predictor state -- is a KNOWN, WRITTEN-UP hold, not
-        // an unexplained failure. This marker is documentation only: it does NOT flip allOk and
-        // is NOT routed through softReport (whose "does not fail the run" phrasing this retires).
-        // The promoted report() call above is NOT conditionalized on
-        // useForcingCallback -- per that earlier diagnosis, c's only child WAS the retrace
-        // survivor, so once fixed it is removed, nFellBack == 0, and the promoted clause PASSES on
-        // c already; what keeps c red is the pre-existing hard "curve B exists" check above,
-        // a separate concern from this gate's.
+        // With --forcingCallback the branch-switch predictor lands in a basin that yields
+        // no curve B, so the check "curve B exists" fails. The note printed below documents
+        // this; it does not flip allOk. The dedup check above is not conditioned on
+        // useForcingCallback; with no children it passes vacuously.
         if (useForcingCallback)
         {
             gsInfo << "[HOLD] --forcingCallback (oracle c): basin selection at the branch-switch"
@@ -1503,15 +1443,14 @@ int main(int argc, char *argv[])
     }
 
     // (7) True residual within tolerance at every EQUILIBRIUM-CERTIFIED stored point.
-    // ★ (orchestrator addition 2026-08-13): INVERTED --
-    // corrected -- the meaning of Point::equilibrium: it is now true unconditionally for
+    // Point::equilibrium is true for
     // every converged extended-system singular-point solve, whether or not that solve's
     // termination test included the equilibrium residuals (SingularPointComposite); it is
     // false only for a markUnresolvedSingular fallback row (see gsALMLandscape.h:64-95).
-    // A per-row `!p.equilibrium` filter can therefore no longer tell "this row's ||R|| was
+    // A per-row `!p.equilibrium` filter can therefore not tell "this row's ||R|| was
     // never checked" from "this row is a genuine converged corrector point that merely isn't
     // a certified bifurcation" -- exactly backwards for what this check needs. Per
-    // gsALMLandscape.h's documented replacement filter (~:81-87) and 03b-report.md:305-325,
+    // gsALMLandscape.h's documented replacement filter (~:81-87),
     // whether a refined singular-point row's ||R|| is actually bounded is a RUN-LEVEL
     // property of the SingularPointComposite option, not a per-row flag; a stored row IS a
     // refined singular-point row iff isBifurcation && stability==0 (the ONLY addPoint call
@@ -1583,7 +1522,7 @@ int main(int argc, char *argv[])
     // Consumer 2 of idxBackward. A MIN over the merged curve is automatically the backward
     // leg's min: mu decreases monotonically along the merged storage order (see the inertia
     // scan), so the mu-up half contributes nothing below the seed's mu. No point-range
-    // arithmetic needed; the value is the pre-merge one (MEASURED, -0.0653048).
+    // arithmetic needed (MEASURED on the default run: -0.0653048).
     gsInfo << "  B-C     | min mu on backward = " << (idxBackward>=0 ? curveMinMu(idxBackward) : 0.0)
            << " | (qualitative)          | ~0.03\n";
     gsInfo << "====================================================================\n\n";
@@ -1598,8 +1537,7 @@ int main(int argc, char *argv[])
         // SELECTION ONLY -- this loop feeds no report()/softReport() and must not start to:
         // it decides what is written, never whether the run passes. It selects on EXACTLY
         // the criteria check (6) accepts on (minChildPts and curveBSpreadTol, both declared
-        // at check (6)), so the two can no longer disagree. With the literals they used to
-        // duplicate, --switchLen <= 1e-5 --plot passed check (6) and exported NOTHING.
+        // at check (6)), so the two cannot disagree.
         for (index_t c = 0; c < (index_t)ls.nCurves(); ++c)
         {
             const gsALMLandscape<real_t>::Curve & cv = ls.curve(c);

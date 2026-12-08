@@ -36,9 +36,11 @@ void gsALMRiks<T>::initMethods()
   // CONSTRUCTION, before any caller can intervene, so under feenableexcept merely
   // constructing the object would trap.
   //
-  // Widened rather than thrown ON PURPOSE: every m_numDof >= 1 value stays bit-identical,
-  // whereas a GISMO_ENSURE(m_numDof > 0) would newly reject a construction that
-  // gsALMBase, gsALMCrisfield and gsALMLoadControl all still accept.
+  // Guarded rather than thrown on purpose: a GISMO_ENSURE(m_numDof > 0) would
+  // reject a construction that gsALMBase, gsALMCrisfield and gsALMLoadControl all accept.
+  //
+  // Home-made convention: the <= 1 guard (no numerics). The values 0.99999999999 and 1/nDOF
+  // are older than the guard; the 1/nDOF convention is not verified against the primary text.
   if (m_numDof <= 1)
     m_convexWeight = 0.99999999999;
   else
@@ -119,7 +121,7 @@ void gsALMRiks<T>::predictor()
   this->factorizeMatrix(m_jacMat);
 
   // Define the convex constraint weight (see gsALMRiks::m_convexWeight)
-  // Deliberately still `== 1`, unlike initMethods(): this site runs only from step(), i.e.
+  // Deliberately `== 1`, unlike initMethods(): this site runs only from step(), i.e.
   // after construction, where m_numDof == 0 means the solver was already unusable. The
   // divide-before-guard hazard is specific to the construction-time site.
   if (m_numDof ==1)
@@ -135,6 +137,8 @@ void gsALMRiks<T>::predictor()
   {
     m_note+= "predictor\t";
     T DL = 1.;
+    // Home-made convention: forcing at the Jacobian's linearization state (see
+    // gsALMBase::setForcingFunction); no reference.
     // Predictor tangent: the Jacobian above is evaluated at the predictor linearization
     // state (m_U,m_L) (initiateStep() zeroed m_DeltaU/m_DeltaL), so the forcing is taken
     // there as well.
@@ -167,7 +171,7 @@ void gsALMRiks<T>::predictorGuess()
   // predictorGuess() INSTEAD of predictor() on a guess-seeded first step, so without this
   // assignment iteration()/distance()/stepOutput() would read an uninitialized member.
   // predictorGuess() itself is a dormant path -- no in-tree caller sets a guess.
-  // Deliberately still `== 1`, unlike initMethods() -- see the note in predictor().
+  // Deliberately `== 1`, unlike initMethods() -- see the note in predictor().
   if (m_numDof ==1)
     m_convexWeight = 0.99999999999;
   else
@@ -179,6 +183,7 @@ void gsALMRiks<T>::predictorGuess()
   // Predictor tangent. The Jacobian above is evaluated at (m_U,m_L) - NOT at the guess -
   // so the forcing is taken at (m_U,m_L) too: delta_u_t = K_T(m_U)^{-1} f(m_U,m_L) is
   // then the true tangent. The guess only supplies a secant direction and its sign.
+  // Home-made convention: as in predictor().
   m_deltaUt = this->solveSystem(this->computeForcing(m_U,m_L));
 
   T tol = 1e-10;

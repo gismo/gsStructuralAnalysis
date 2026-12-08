@@ -2,6 +2,11 @@
 
     @brief Implementation of gsALMExploration.
 
+    Reference: Wouters (2019): M. Wouters, Automatic exploration techniques for the
+    numerical continuation of large-scale nonlinear systems,
+    PhD thesis, Universiteit Antwerpen, 19 Sep 2019,
+    https://repository.uantwerpen.be/docman/irua/dbe220/161765.pdf
+
     This file is part of the G+Smo library.
 
     This Source Code Form is subject to the terms of the Mozilla Public
@@ -21,7 +26,7 @@ namespace gismo
 {
 
 template <class T>
-gsALMExploration<T>::gsALMExploration(gsALMBase<T> * solver)
+gsALMExploration<T>::gsALMExploration(gsALMExplorationSolver<T> * solver)
 :
 m_solver(solver), m_retraceTests(0), m_retraceFired(0)
 {
@@ -32,6 +37,11 @@ m_solver(solver), m_retraceTests(0), m_retraceFired(0)
 template <class T>
 void gsALMExploration<T>::defaultOptions()
 {
+    // MaxCurves and MaxPointsPerCurve play the roles of m_C ("maximal amount of curves")
+    // and m_P ("maximal amount of points ... single solution curve") of Wouters (2019),
+    // Table 8.1, p.247; the defaults 8 and 50 are home-made.
+    // Home-made engineering constant: no calibration or measurement is recorded for either
+    // default. Table 8.1 gives m_C and m_P as inputs without default values.
     m_options.addInt   ("MaxCurves","Hard cap on landscape curves",8);
     // PER-SWEEP budget, not per-curve: a curve traced in both arc-length
     // directions runs the budget once per direction and may hold up to
@@ -40,22 +50,15 @@ void gsALMExploration<T>::defaultOptions()
     // merged curve of 31 points = 10 + 20 accepted + 1 stored singular point
     // against a cap of 20, and 11 = 5 + 5 + 1 against a cap of 5). The budget per
     // DIRECTION -- i.e. how far each leg of a locus reaches -- is what the option
-    // controlled before the two directions shared one curve object, and it is
-    // unchanged; a shared budget would have halved each leg's reach.
+    // controls; a shared budget would halve each leg's reach.
     m_options.addInt   ("MaxPointsPerCurve","Maximum accepted points per arc-length SWEEP; a curve traced in both directions may hold up to twice this",50);
     m_options.addReal  ("Length","Per-curve initial arc length",1e-2);
     m_options.addReal  ("SwitchLength","Arc length for the first steps of a branch curve",1e-2);
-    // The comparison against existing curves now runs at EVERY accepted step
-    // from StartSteps onward (was: exactly once, at StartSteps), so this is a FLOOR on
-    // when scrutiny starts, not a single evaluation point. Consequence for the two
-    // degenerate settings this inverts nobody's existing usage of (no driver or
-    // unittest in this module sets StartSteps outside {3}), but is worth stating: with
-    // the old `==` predicate, StartSteps <= 0 disabled the test entirely (stepsTaken is
-    // >= 1 by the time it is checked, so `stepsTaken == 0` never matched) -- a usable
-    // "turn the dedup off" idiom. With `>=` that is no longer true: StartSteps <= 0 now
-    // makes the test fire from the FIRST accepted step, i.e. maximally aggressive, the
-    // opposite of disabled. A caller that wants the dedup off must set RetraceTol to an
-    // unreachable value (e.g. 0) instead.
+    // The comparison against existing curves runs at EVERY accepted step from
+    // StartSteps onward, so this is a FLOOR on when scrutiny starts, not a single
+    // evaluation point. StartSteps <= 0 does NOT disable the test: it makes the test
+    // fire from the FIRST accepted step, i.e. maximally aggressive. A caller that wants
+    // the dedup off must set RetraceTol to an unreachable value (e.g. 0).
     // With the two-clause predicate below (clause A at exactly StartSteps,
     // clause B = RetraceHits consecutive hits later), StartSteps <= 0 has a second
     // consequence: clause A (`stepsTaken == startSteps`) becomes UNREACHABLE, because
@@ -66,16 +69,19 @@ void gsALMExploration<T>::defaultOptions()
     // is calibrated on.
     m_options.addInt   ("StartSteps","C_start dedup: FIRST accepted step (of a branch sweep) at which comparison against existing curves begins; every accepted step from here onward is tested, not a single evaluation point. NOTE: <= 0 now means \"test from step 1\", the opposite of \"disabled\" under the predicate this replaced -- see the comment above.",3);
     m_options.addReal  ("DedupTol","Duplicate tolerance for branch-JOB de-duplication (isDuplicateJob)",1e-4);
-    // Part B: the no-progress guard used to derive its tolerance as
-    // DedupTol*1e-2, i.e. one number served two unrelated semantic jobs -- a
-    // comparison scope and a step-length/progress control. Raising the dedup
-    // tolerance therefore also tightened the progress guard, which was MEASURED
-    // (63-report §3) to delete the two fold-bracketing rows of an unrelated curve.
-    // The default below is EXACTLY the old effective value (DedupTol 1e-4 * 1e-2),
-    // so introducing it changes nothing; the two are now independent.
+    // MoveTol is the no-progress guard's own tolerance, separate from DedupTol: one
+    // number serving both a comparison scope and a step-length/progress control meant
+    // that raising the dedup tolerance also tightened the progress guard, which was
+    // MEASURED to delete the two fold-bracketing rows of an unrelated curve. The default
+    // equals DedupTol*1e-2 at the default DedupTol 1e-4.
+    // Home-made engineering constant: the value 1e-6 has no calibration or measurement of its
+    // own; its only record is the equality above. The guard tests each part relative above
+    // 1 and absolute below, like retraceDistance(). No counterpart was found in
+    // Wouters (2019), pde2path or BifurcationKit.
     m_options.addReal  ("MoveTol","No-progress guard: relative state change below which an accepted step is rejected as a stall",1e-6);
     // Third scope, third tolerance (PyNCT carries nine, and derives its step
-    // control from none of them). isRetrace compares a SAMPLE of the sweep being
+    // control from none of them; not verified against the primary code).
+    // isRetrace compares a SAMPLE of the sweep being
     // traced against the stored SAMPLES of other curves, so it must tolerate the
     // offset between two different samplings of the same locus -- it can never be
     // as tight as a job- or progress-comparison.
@@ -86,16 +92,15 @@ void gsALMExploration<T>::defaultOptions()
     // the SQUARE ROOT of the arc length the sweep has travelled AT StartSteps
     // accepted steps -- that is the arc length the calibration below is anchored
     // to, and it stays fixed even though the predicate that compares
-    // against it now runs at every accepted step from StartSteps onward, not once
+    // against it runs at every accepted step from StartSteps onward, not once
     // -- so a FIXED tolerance is a different criterion at every SwitchLength
     // -- it was MEASURED to delete a genuine branch at SwitchLength <= Length/40.
     // In the scaled variable the two populations are 2.3x apart on both sides at
     // EVERY SwitchLength, and the default below is the geometric centre of the
     // MEASURED window (3.450e-2, 1.851e-1); see retraceThreshold().
     // At the calibration configuration (StartSteps 3, SwitchLength 5e-3,
-    // Length 2e-2) the effective threshold is 8e-2*0.866 = 6.93e-2, i.e. within
-    // 1% of the fixed 7e-2 this option shipped with, which is why the calibration
-    // landscape is unchanged. It is calibrated on ONE benchmark: a problem whose
+    // Length 2e-2) the effective threshold is 8e-2*0.866 = 6.93e-2.
+    // It is calibrated on ONE benchmark: a problem whose
     // distinct branches approach each other more closely than this needs it
     // lowered; a sweep that retraces on a coarser parent grid needs it raised.
     m_options.addReal  ("RetraceTol","C_start dedup: relative distance -- scaled by sqrt(StartSteps*SwitchLength/Length), see retraceThreshold() -- below which a traced point counts as lying on an already-stored curve",8e-2);
@@ -108,8 +113,7 @@ void gsALMExploration<T>::defaultOptions()
     // PERSISTENCE: the phantom's kept sweep stays below threshold at every step from
     // its first hit (MEASURED: step 8) through the end of the sweep, while a genuine
     // sweep that merely crosses another stored curve transversally produces a SINGLE
-    // below-threshold reading before resuming its climb (the discriminator the earlier
-    // measurement identified but did not act on). RetraceHits is the number of
+    // below-threshold reading before resuming its climb. RetraceHits is the number of
     // CONSECUTIVE below-threshold evaluations of ACCEPTED steps -- see the C_start
     // block's own comment for exactly what "consecutive" means -- required to discard a
     // sweep once PAST StartSteps; a hit AT exactly StartSteps keeps its own,
@@ -117,45 +121,45 @@ void gsALMExploration<T>::defaultOptions()
     // Three regimes from one knob:
     //   <= 0        : clause B disabled -> the predicate degenerates to clause A alone,
     //                 i.e. a single evaluation at StartSteps.
-    //   1           : EXACTLY the original one-hit predicate (one hit anywhere
+    //   1           : the one-hit predicate (one hit anywhere
     //                 >= StartSteps discards the sweep).
-    //   2 (default) : the shipped predicate -- a hit at StartSteps discards on its own
+    //   2 (default) : a hit at StartSteps discards on its own
     //                 (clause A), or RetraceHits consecutive hits anywhere later in the
     //                 sweep discard it (clause B).
     // This option alone cannot disable clause A; a caller wanting C_start off entirely
-    // must still set RetraceTol to an unreachable value (e.g. 0), same idiom as before.
+    // must still set RetraceTol to an unreachable value (e.g. 0).
     // Default 2, not 3: a transversal crossing (the case this knob exists to survive)
     // is, by construction, a SINGLE below-threshold hit, which RetraceHits = 2 already
-    // rejects; no oracle in this tree can measure a benefit of 3 over 2 (none has a
+    // rejects; no test or example of this module can measure a benefit of 3 over 2 (none has a
     // transversal-crossing fixture -- that fixture remains to be built), while the
     // COST of a larger RetraceHits is measurable and one-sided: every extra step before
     // the discard is one more step in which singular-point detection (which runs AFTER
     // this block) can queue a branch job and thereby SUPPRESS the discard via the
-    // spawnedJobs guard below. Do not ship RetraceHits > 3.
-    m_options.addInt   ("RetraceHits","C_start dedup: number of CONSECUTIVE below-threshold accepted-step evaluations, past StartSteps, required to discard a sweep (clause B); a hit AT exactly StartSteps still discards unconditionally (clause A). <= 0 disables clause B (pre-01 predicate: clause A only); 1 reproduces the original one-hit predicate (one hit anywhere discards); 2 (default) is the shipped persistence-aware predicate. Never > 3.",2);
+    // spawnedJobs guard below. Do not set RetraceHits > 3.
+    // Home-made engineering constant: the predicate and its default 2 have the MEASURED
+    // persistence record and the cost argument above as their reason; no fixture measures
+    // 3 against 2.
+    m_options.addInt   ("RetraceHits","C_start dedup: number of CONSECUTIVE below-threshold accepted-step evaluations, past StartSteps, required to discard a sweep (clause B); a hit AT exactly StartSteps still discards unconditionally (clause A). <= 0 disables clause B (clause A only); 1 is the one-hit predicate (one hit anywhere past StartSteps discards); 2 (default) requires two consecutive hits past StartSteps. Never > 3.",2);
     // Number of critical-mode/tangent SIGNS explored at a singular point
     // (1 = +mode/+tau1 only, 2 = +/- both). Each sign spawns exactly ONE job, and
     // that job sweeps BOTH arc-length directions into a single curve (see
     // traceCurve for why a single direction is not enough), so a singular point
-    // creates at most BranchPoints jobs -- not 2*BranchPoints, as it did while the
-    // two directions were queued as two independent jobs.
+    // creates at most BranchPoints jobs -- not 2*BranchPoints.
     //
-    // Round 0 governed the FALLBACK-NUDGE path only, spawning exactly
-    // ONE job on the TANGENT path regardless of this option. That was MEASURED wrong for gsALMLoadControl --
+    // On the TANGENT path, too, each sign is its own job: ONE job for both signs
+    // was MEASURED wrong for gsALMLoadControl --
     // its predictor does not read the installed secant beyond the first step, so
     // tying +tau1/-tau1 to the sweep's arc-length direction (as a single job's two
     // sweeps do) makes only ONE sign of a (near-)symmetric bifurcation reachable
     // (see the class doxygen's ONE-JOB-PRODUCES-ONE-CURVE paragraph). BranchPoints
-    // now governs BOTH paths identically: on the TANGENT path it selects how many
-    // SIGNED tau1 jobs are spawned (mirroring the fallback loop exactly), and at
-    // the driver default of 1 this reproduces the round-0 single-job behaviour
-    // bit-for-bit (MEASURED on example_ModifiedBratuExploration).
+    // governs BOTH paths identically: on the TANGENT path it selects how many
+    // SIGNED tau1 jobs are spawned (mirroring the fallback loop exactly).
     m_options.addInt   ("BranchPoints","Critical-mode/tangent signs explored per singular point (+/- mode or +/- tau1 = 2); each spawns ONE job, swept in both arc-length directions. Governs BOTH the FALLBACK-NUDGE and the TANGENT path (round 1) identically.",2);
     // tau1 is a DIRECTION -- the ABE's genuine
-    // contribution is WHICH WAY the emanating branch leaves, not HOW FAR to step. The
-    // first attempt at this seeding scaled the Euler predictor offset by SwitchLength
-    // (the arc-length base), which is wrong by a POWER: at a pitchfork the emanating
-    // branch leaves the singular point with lambdadot=0 and grows like C*sqrt(s), so the
+    // contribution is WHICH WAY the emanating branch leaves, not HOW FAR to step. Scaling
+    // the Euler predictor offset by SwitchLength (the arc-length base) is wrong by a POWER:
+    // at a pitchfork the emanating branch leaves the singular point with lambdadot=0
+    // and grows like C*sqrt(s), so the
     // offset needed to clear the trivial branch's Newton basin scales like O(sqrt(ds)),
     // not O(ds). MEASURED consequence: at SwitchLength=5e-3 (~200x smaller than the
     // tuned fallback offset 1/Perturbation=1.0 that example_ModifiedBratuExploration's
@@ -169,17 +173,25 @@ void gsALMExploration<T>::defaultOptions()
     // -- the scale that is already tuned and proven on these drivers, see
     // switchBranch()/the Unudged construction; any positive value is used directly as
     // the offset magnitude. tau1 is re-normalised to unit Euclidean length before being
-    // scaled by this magnitude (see traceSweep), so the escape distance no longer
-    // depends on SwitchLength or on whatever metric computeBranchTangent used to
+    // scaled by this magnitude (see traceSweep), so the escape distance does not
+    // depend on SwitchLength or on whatever metric computeBranchTangent uses to
     // normalise tau1U/tau1L internally.
     //
-    // The FALLBACK-NUDGE path's OWN magnitude may now be floored above
+    // The FALLBACK-NUDGE path's OWN magnitude may be floored above
     // 1/Perturbation by RetraceBallFloor (see its doc immediately below) -- the two
     // paths can therefore DISAGREE in magnitude even though both read the same -1
     // sentinel semantics. BranchEscape = -1 always reuses the RAW, unfloored
     // 1/Perturbation; it does NOT pick up the fallback path's floor. A caller wanting
     // the TANGENT path to match a floored fallback magnitude must set BranchEscape
     // explicitly.
+    // Home-made engineering constant: the -1 default borrows 1/Perturbation, the value
+    // tuned for the fallback path on the example drivers; no other calibration or
+    // measurement is recorded. Wouters (2019), Alg. 8.1 lines 16 and 21, p.252, starts each
+    // new curve AT the branch point with the tangent as the continuation's initial direction
+    // and has no separate escape magnitude; Remark 7.4, p.207, names the perturbation along
+    // the critical eigenvector as the alternative. The sqrt(s) argument above holds when the
+    // step is a load increment (gsALMLoadControl, see retraceThreshold()); for an arc-length
+    // step it is not derived.
     m_options.addReal  ("BranchEscape","Euler-predictor escape magnitude for the TANGENT path: -1 (default) reuses the UNFLOORED fallback-nudge scale 1/Perturbation (see RetraceBallFloor, which floors the fallback path's OWN magnitude but is NOT read here); any positive value is used directly. Inert on the FALLBACK-NUDGE path.",-1);
     // Floors the FALLBACK-NUDGE branch-job's absolute magnitude 1/Perturbation
     // at margin*retraceThreshold()*max(1,||Ustar||) -- the SAME normalization
@@ -196,6 +208,9 @@ void gsALMExploration<T>::defaultOptions()
     // the margin is a driver-specific calibration (an equality at ONE locus of
     // example_ModifiedBratuExploration, see that driver's own setReal call), so this
     // ships disabled and each driver that needs it derives and sets its own value.
+    // Home-made engineering constant: the floor, and the reason it ships disabled (a margin
+    // calibrated at one locus of one driver), are recorded above; no library value is
+    // calibrated.
     m_options.addReal  ("RetraceBallFloor","Floor on the FALLBACK-NUDGE branch-job's absolute magnitude 1/Perturbation, as a multiple (margin) of isRetrace's own ball radius retraceThreshold()*max(1,||Ustar||); <= 0 (default) disables the floor and leaves the fallback path, and any caller-set Perturbation, untouched. No library-derived default exists -- each driver derives and sets its own margin.",0);
     m_options.addInt ("BisecMax","Singular-point localization: maximum bisection probes on the "
                                  "detection interval (pde2path bisecmax)",10);
@@ -211,15 +226,15 @@ void gsALMExploration<T>::defaultOptions()
                                  "retry sequence ends. 0 disables retrying.",1);
     m_options.addSwitch("Verbose","Verbose output",false);
     m_options.addString("OutputPrefix","When non-empty, writeCsv(prefix+\".csv\") after every completed curve","");
-    // Iteration-count step GROWTH (pde2path sscontrol.m:37-43, "very good step ⇒
-    // increase ds by dsincfac"). OFF by default: the shipped control is
+    // Iteration-count step GROWTH (pde2path sscontrol.m:35-41, "very good step ⇒
+    // increase ds by dsincfac"). OFF by default: the default control is
     // halve-on-failure + snap back to the base length, which keeps the sampling
-    // density of a run reproducible and every CSV oracle untouched. With the switch
+    // density of a run reproducible. With the switch
     // ON the snap-back is replaced by a x2 ladder, clamped in MAGNITUDE at the base
     // length (Length for a seed curve, SwitchLength for a branch curve), so the arc
     // length can never EXCEED what the default control uses -- it only approaches it
     // more gradually after a halving.
-    m_options.addSwitch("StepGrowth","Opt-in iteration-count arc-length growth after an accepted step (pde2path sscontrol); off = halve-and-reset, the shipped control",false);
+    m_options.addSwitch("StepGrowth","Opt-in iteration-count arc-length growth after an accepted step (pde2path sscontrol); off = halve on failure and snap back to the base length, the default control",false);
     // pde2path: dsinciter = imax/2 (stanparam.m:50), i.e. HALF the corrector's own
     // iteration cap. -1 reproduces that literally against the solver's MaxIter
     // (gsALMBase.hpp:26, default 100); a positive value overrides it, which matters
@@ -231,6 +246,18 @@ void gsALMExploration<T>::defaultOptions()
 template <class T>
 bool gsALMExploration<T>::isDuplicateJob(T Lstar, const gsVector<T> & dir) const
 {
+    // Home-made convention: Wouters (2019), Alg. 8.1 lines 44-48, p.253, compares a new
+    // (branch point, tangent) with each element of the queue A -- mu, +-mu-dot, and psi and
+    // psi-dot up to the symmetry groups -- and on a match REMOVES that element from A and
+    // queues nothing. Here a new job is compared with every branch job created so far in
+    // this solve() (m_jobKeys) by the load Lstar, relative above 1 and absolute below, and
+    // by the SIGNED unit direction dir; the branch-point state U* is not compared, no
+    // symmetry group is used, and on a match the NEW job is skipped and the earlier one
+    // kept. Both directions are unit vectors, so ||dir - k.dir|| = 2 sin(theta/2) for the
+    // angle theta between them: the test accepts directions within about DedupTol radians
+    // and never matches opposite signs (distance 2).
+    // Home-made engineering constant: DedupTol = 1e-4; no calibration or measurement is
+    // recorded.
     const T tol = m_options.getReal("DedupTol");
     for (size_t i = 0; i != m_jobKeys.size(); ++i)
     {
@@ -248,11 +275,11 @@ T gsALMExploration<T>::retraceThreshold() const
 {
     // WHY THE THRESHOLD IS NOT A FIXED NUMBER.
     //
-    // isRetrace is now evaluated at EVERY accepted step from
+    // isRetrace is evaluated at EVERY accepted step from
     // StartSteps onward (traceSweep's C_start block, `stepsTaken >= startSteps`),
-    // not once. This function's own CALIBRATION, below, is still anchored at
+    // not once. This function's own CALIBRATION, below, is anchored at
     // exactly StartSteps accepted steps -- the threshold magnitude does not grow
-    // with stepsTaken, only the CALLER's evaluation cadence changed. That anchoring
+    // with stepsTaken. That anchoring
     // is deliberately kept: the sweep has then travelled  s = StartSteps *
     // SwitchLength  in arc length from the branch point. NEAR the branch point, at a
     // bifurcation, the emanating branch leaves the parent like the SQUARE ROOT of that
@@ -297,9 +324,8 @@ T gsALMExploration<T>::retraceThreshold() const
     // right normalizer, and it is measured, not fitted. The window is therefore
     // (3.450e-2, 1.851e-1) at EVERY SwitchLength, and RetraceTol's default is its
     // geometric centre, sqrt(3.450e-2*1.851e-1) = 7.99e-2 -> 8e-2, i.e. 2.32x
-    // above the retrace population and 2.32x below the genuine one -- the same
-    // geometric-centre derivation the fixed default used, now applied in the
-    // variable that does not move with the option values.
+    // above the retrace population and 2.32x below the genuine one -- the geometric
+    // centre, taken in the variable that does not move with the option values.
     //
     // SwitchLength, not the sweep's baseLen: isRetrace is only ever reached under
     // isBranchCurve (see the C_start block in traceSweep), and for a branch sweep
@@ -308,8 +334,29 @@ T gsALMExploration<T>::retraceThreshold() const
     // otherwise the threshold would be scaled by a length the sweep never used.
     //
     // Complexity: O(1) per call. Called at every accepted step from
-    // StartSteps onward (was: once per sweep) -- up to MaxPointsPerCurve-StartSteps+1
+    // StartSteps onward -- up to MaxPointsPerCurve-StartSteps+1
     // times per sweep (steps StartSteps..MaxPointsPerCurve inclusive).
+    // Home-made; derivation open: the sqrt scaling is derived below for a load-step
+    // corrector only, and the division by Length is not derived.
+    // (1) Fixture P (gsALMTestProblems.h) has the bifurcated branch
+    //     u2 = +-sqrt(2(lambda-1)) beside the fundamental branch u2 = 0, at lambda* = 1,
+    //     u* = (1,0).
+    // (2) For gsALMLoadControl -- the default corrector of example_ModifiedBratuExploration
+    //     and of most of the explorer's unit tests (the others use gsALMRiks, to which this
+    //     derivation does not apply) -- the arc length IS the load
+    //     step (gsALMLoadControl<T>::predictor sets DeltaL to the arc length), so after
+    //     StartSteps accepted steps of SwitchLength, lambda - lambda* = s =
+    //     StartSteps*SwitchLength.
+    // (3) The parent point at the same load differs, to leading order, in u2 only, and
+    //     max(1,||U_p||) = 1 + O(s); the U-part of the distance is therefore
+    //     |u2| = sqrt(2 s): a genuine branch departs like sqrt(StartSteps*SwitchLength).
+    // Assumption: the step is a load increment. For a corrector whose step is an arc
+    // length in (U,lambda) (gsALMRiks, gsALMCrisfield), lambda need not advance with s
+    // along a branch that leaves with lambdadot = 0 (our reading, not taken from a
+    // reference), so the sqrt law is not derived for those correctors. The division by Length is a
+    // choice: the table above held Length = 2e-2 fixed and varied SwitchLength only.
+    // RetraceTol = 8e-2 is the geometric centre of the measured window,
+    // sqrt(3.450e-2*1.851e-1) = 7.99e-2.
     const T tol       = m_options.getReal("RetraceTol");
     const T switchLen = m_options.getReal("SwitchLength");
     const T length    = m_options.getReal("Length");
@@ -330,14 +377,17 @@ T gsALMExploration<T>::retraceDistance(const gsVector<T> & U, T L, index_t selfC
 {
     // Diagnostic: exposes the isRetrace predicate's own distance instead
     // of only its boolean. min over all OTHER curves' stored points pt of
-    // max( ||U-U_p||/max(1,||U_p||), |L-L_p|/max(1,|L_p|) ) -- EXACTLY the
-    // quantity the old isRetrace body compared per-point via sameU && sameL
-    // (max(ratioU,ratioL) < tol is the same test as (ratioU < tol && ratioL < tol),
-    // and a minimum below tol exists iff some point's ratio is below tol -- see
-    // isRetrace()'s doc for why this makes the refactor behaviour-preserving).
+    // max( ||U-U_p||/max(1,||U_p||), |L-L_p|/max(1,|L_p|) ). max(ratioU,ratioL) < tol
+    // is the same test as (ratioU < tol && ratioL < tol), and a minimum below tol
+    // exists iff some point's ratio is below tol, so isRetrace() is this distance
+    // compared with retraceThreshold().
     //
-    // Complexity: O(sum of stored points over all curves != selfCurve), same
-    // single pass isRetrace() ran before it.
+    // Complexity: O(sum of stored points over all curves != selfCurve), one pass.
+    // Home-made convention: the per-point distance
+    // max(||U-U_p||/max(1,||U_p||), |L-L_p|/max(1,|L_p|)) is relative where the stored value
+    // exceeds 1 and absolute below it; no reason for the switch at 1 is recorded. No
+    // published counterpart was found (Wouters (2019), §8.2.2, p.245, leaves its
+    // "approximately equal" unspecified).
     matchCurve = -1;
     matchPoint = -1;
     T best = std::numeric_limits<T>::max(); // sentinel: no comparable point found
@@ -403,7 +453,8 @@ bool gsALMExploration<T>::traceCurve(const Job & job, std::queue<Job> & queue)
     const size_t nFirst = m_landscape.curve(cid).points.size();
 
     // --- Sweep 2: the OPPOSITE direction, into the SAME curve ------------------
-    // Thesis Alg. 8.1 lines 17-23 / PyNCT SolutionDiagram: one (branch point,
+    // Wouters (2019), Alg. 8.1 lines 17-23, p.252-253 / PyNCT SolutionDiagram (not verified
+    // against the primary code): one (branch point,
     // tangent) yields ONE curve, swept from the same start state with the negated
     // initial tangent, the first sweep's points reverted and the second appended.
     if (job.bothDirections)
@@ -453,8 +504,8 @@ bool gsALMExploration<T>::traceCurve(const Job & job, std::queue<Job> & queue)
         // points -- every one of its steps failed until the arc length underflowed
         // -- then anyKept is true, yet the curve disappears just the same and the
         // dedup DID make a decision that contributed to the loss. Reporting it as
-        // "every sweep retraced" would be false, and reporting nothing (the
-        // behaviour before this branch existed) hides a dedup decision behind a
+        // "every sweep retraced" would be false, and reporting nothing
+        // hides a dedup decision behind a
         // solver failure; the two causes are named separately instead, because
         // they have different remedies. A curve whose sweeps ALL merely failed
         // (nothing rewound) stays silent: no dedup decision was taken there, it is
@@ -512,9 +563,9 @@ bool gsALMExploration<T>::traceSweep(const Job & job, index_t cid, bool backward
     const index_t retraceHits      = m_options.getInt("RetraceHits");
     // RetraceHits' own doc says "Never > 3" (the cost argument: every
     // extra step before the discard is one more step in which singular-point detection
-    // can queue a branch job and suppress the discard via the spawnedJobs guard), but
-    // that was prose only -- options() is public, so nothing stopped a caller from
-    // setting a larger value and getting silent nonsense. GISMO_ENSURE, not
+    // can queue a branch job and suppress the discard via the spawnedJobs guard), and
+    // options() is public, so a caller could otherwise set a larger value and get
+    // silent nonsense. GISMO_ENSURE, not
     // GISMO_ASSERT: this build configuration is Release (-O3 -DNDEBUG), where
     // GISMO_ASSERT is decorative.
     GISMO_ENSURE(retraceHits <= 3, "gsALMExploration: RetraceHits = " << retraceHits
@@ -522,14 +573,14 @@ bool gsALMExploration<T>::traceSweep(const Job & job, index_t cid, bool backward
                     "calibrated up to 3 consecutive below-threshold hits -- see the "
                     "RetraceHits option doc in defaultOptions().");
     const index_t branchPoints     = m_options.getInt("BranchPoints");
-    // StepGrowth (pde2path sscontrol.m:37-43): opt-in x2 arc-length growth after an
+    // StepGrowth (pde2path sscontrol.m:35-41): opt-in x2 arc-length growth after an
     // accepted step, clamped at the base length. Reading the solver's MaxIter here is a
     // READ, not a write -- the explorer's "modifies NO solver option" contract
-    // (gsALMExploration.h:157) is about writes.
+    // (the constructor's @note in gsALMExploration.h) is about writes.
     const bool    stepGrowth       = m_options.getSwitch("StepGrowth");
     const index_t growIterOpt      = m_options.getInt("StepGrowthIter");
     const index_t growIter         = (growIterOpt >= 0) ? growIterOpt
-                                                         : m_solver->options().getInt("MaxIter")/2;
+                                                         : m_solver->maxIterations()/2;
 
     // Base arc length: seed curves use Length, branch curves use SwitchLength.
     const T baseLen = isBranchCurve ? m_options.getReal("SwitchLength")
@@ -538,15 +589,14 @@ bool gsALMExploration<T>::traceSweep(const Job & job, index_t cid, bool backward
 
     // Diagnostic (alpha): the live solver state AS INHERITED FROM THE PREVIOUS
     // SWEEP, i.e. before ANY of the four seeding calls below runs. Verbose-gated, read-only
-    // (gsALMBase.h's stabilityPrev()/solutionUPrev()/solutionLPrev()/getLengthPrev()/
-    // stepTaken() accessors), no effect on any oracle's output. Compare against the beta
+    // (the solver's printHistory()). Compare against the beta
     // dump after the seeding block: the difference is exactly what the four setters reset.
     if (verbose)
-        gsInfo << "  [curve " << cid << "] alpha (pre-seed): |Uprev|=" << m_solver->solutionUPrev().norm()
-               << ", Lprev=" << m_solver->solutionLPrev() << ", lengthPrev=" << m_solver->getLengthPrev()
-               << ", stepTaken=" << m_solver->stepTaken() << ", indicator=" << m_solver->indicator()
-               << ", negatives=" << m_solver->negatives() << ", stabilityPrev=" << m_solver->stabilityPrev()
-               << ".\n";
+    {
+        gsInfo << "  [curve " << cid << "] alpha (pre-seed): ";
+        m_solver->printHistory(gsInfo);
+        gsInfo << ".\n";
+    }
 
     // Seed the solver from the start state and reset the stability memory (as the
     // proven driver does before its loop). EVERY sweep re-seeds from the start
@@ -556,7 +606,7 @@ bool gsALMExploration<T>::traceSweep(const Job & job, index_t cid, bool backward
     // point at the other end of the curve (a spurious singular-point detection at
     // the junction).
     //
-    // TWO start-state kinds now exist, precedence job.tangentU (non-empty)
+    // TWO start-state kinds exist, precedence job.tangentU (non-empty)
     // > job.Unudged (non-empty) > seed job (neither) -- see the Job doxygen.
     gsVector<T> Ustart;
     T           Lstart;
@@ -567,14 +617,14 @@ bool gsALMExploration<T>::traceSweep(const Job & job, index_t cid, bool backward
     // down. For a FALLBACK-NUDGE job (job.Unudged non-empty), read the ACTUAL
     // magnitude back out of job.Unudged (== ||job.Unudged-job.U||, since the
     // branch-job creation block's `dir` is unit-normalised) rather than
-    // recomputing 1/Perturbation here -- the two can now differ (the
+    // recomputing 1/Perturbation here -- the two can differ (the
     // ballFloorMargin floor at the branch-job creation site), so recomputing
     // would silently print a stale number whenever the floor is active. Seed
     // jobs (neither Unudged nor tangentU set) never reach the isBranchCurve-
     // gated print below, so their fallback value here is never displayed.
     T escapeUsed = (job.Unudged.size() != 0)
                  ? (job.Unudged - job.U).norm()
-                 : (T)1 / m_solver->options().getReal("Perturbation");
+                 : (T)1 / m_solver->perturbation();
     if (job.tangentU.size() != 0)
     {
         // TANGENT path: an EULER PREDICTOR STEP of one ESCAPE MAGNITUDE along s*tauHat
@@ -612,7 +662,7 @@ bool gsALMExploration<T>::traceSweep(const Job & job, index_t cid, bool backward
         const T branchEscapeOpt = m_options.getReal("BranchEscape");
         const T escape = (branchEscapeOpt > (T)0)
                         ? branchEscapeOpt
-                        : (T)1 / m_solver->options().getReal("Perturbation");
+                        : (T)1 / m_solver->perturbation();
         escapeUsed = escape; // diagnostic: overwrite the fallback default above
         //  - setLength() BEFORE setPrevious() is the ORDER RULE documented at
         //    gsALMBase.h (setPrevious sets m_arcLength_prev = m_arcLength), and
@@ -639,8 +689,7 @@ bool gsALMExploration<T>::traceSweep(const Job & job, index_t cid, bool backward
     }
     else
     {
-        // FALLBACK-NUDGE path: EXACTLY today's four calls in today's order (bit-
-        // identical seeding to the pre-tangent-path behaviour). Unudged non-empty for branch
+        // FALLBACK-NUDGE path: four seeding calls, in this order. Unudged non-empty for branch
         // jobs, job.U for seed jobs.
         Ustart = (job.Unudged.size() != 0) ? job.Unudged : job.U;
         Lstart = job.L;
@@ -657,11 +706,11 @@ bool gsALMExploration<T>::traceSweep(const Job & job, index_t cid, bool backward
     // Diagnostic (beta): the live solver state immediately AFTER the seeding
     // block. The alpha/beta difference is exactly what the four setters reset.
     if (verbose)
-        gsInfo << "  [curve " << cid << "] beta (post-seed): |Uprev|=" << m_solver->solutionUPrev().norm()
-               << ", Lprev=" << m_solver->solutionLPrev() << ", lengthPrev=" << m_solver->getLengthPrev()
-               << ", stepTaken=" << m_solver->stepTaken() << ", indicator=" << m_solver->indicator()
-               << ", negatives=" << m_solver->negatives() << ", stabilityPrev=" << m_solver->stabilityPrev()
-               << ".\n";
+    {
+        gsInfo << "  [curve " << cid << "] beta (post-seed): ";
+        m_solver->printHistory(gsInfo);
+        gsInfo << ".\n";
+    }
 
     // Diagnostic: the STEP-0 (predictor-state) half of the
     // discriminating measurement -- ||Ustart-job.U|| and the retrace distance of the
@@ -697,7 +746,7 @@ bool gsALMExploration<T>::traceSweep(const Job & job, index_t cid, bool backward
     bool    bisected    = false;
     bool    spawnedJobs = false; // true once this sweep has queued a branch job
     // Latches the "keeping sweep to preserve parent references" Verbose
-    // notice to ONE print per sweep. With the C_start test now running at every
+    // notice to ONE print per sweep. With the C_start test running at every
     // step from StartSteps onward (not once), a persistently-retracing sweep with
     // spawnedJobs already true would otherwise reprint the same notice every
     // remaining step.
@@ -720,7 +769,7 @@ bool gsALMExploration<T>::traceSweep(const Job & job, index_t cid, bool backward
 
     // Inertia-based singular-point detection: the trigger fires on a
     // change of the NEGATIVE-EIGENVALUE COUNT (tangent inertia) between consecutive
-    // ACCEPTED points. This strictly generalizes the old min-eigenvalue sign flip (a
+    // ACCEPTED points. This strictly generalizes a min-eigenvalue sign flip (a
     // 0<->1 count change), and additionally catches SECONDARY bifurcations on
     // already-unstable branches where the 2nd/3rd/... eigenvalue crosses zero while
     // the minimum stays negative. -1 = no prior accepted point yet.
@@ -733,6 +782,8 @@ bool gsALMExploration<T>::traceSweep(const Job & job, index_t cid, bool backward
         catch (...) { status = gsStatus::AssemblyError; } // NaN metric on a bad predictor
 
         // --- Step-fail retry: halve the arc length and re-seed from (Uold,Lold) ---
+        // Halving on a failed step is pde2path's rule (code: libs/p2p/sscontrol.m:21-33,
+        // p.sol.ds = sign(ds)*max(abs(ds)/2, p.nc.dsmin), with dsmin = 1e-4, stanparam.m:44).
         //
         // The predicate is a CATCH-ALL, not an enumeration of failure statuses
         // Three things motivate that:
@@ -755,13 +806,13 @@ bool gsALMExploration<T>::traceSweep(const Job & job, index_t cid, bool backward
         //    (gsStructuralAnalysisTypes.h) the catch-all additionally admits only
         //    OtherError -- an unknown exception escaping step(), which must
         //    certainly not be recorded -- and NotStarted, unreachable after step().
-        //    It is therefore behaviourally identical to the enumerated form today,
+        //    It is therefore behaviourally identical to the enumerated form,
         //    while being closed against the defect's own class: an enumerated predicate
         //    silently drifts out of sync whenever a status is added to the enum without
         //    updating it. It also agrees with the catch(...) above, which already
         //    funnels ANY escaping exception into this same retry.
         //
-        // A curve whose every step fails now stores nothing and is dropped by the
+        // A curve whose every step fails stores nothing and is dropped by the
         // points.empty() branch at the end of this function, so no empty curve
         // reaches the landscape, the CSV or the HDF5 file.
         if (status != gsStatus::Success)
@@ -771,8 +822,13 @@ bool gsALMExploration<T>::traceSweep(const Job & job, index_t cid, bool backward
             // every finite value, but it also fires on NaN. dLb0 = 0 (a curve traced at
             // zero length) makes dLb/dLb0 = 0/0 = NaN, and `NaN < 1e-6` is FALSE, which
             // would spin this retry loop forever. Matches the form used at the
-            // two corresponding sites in gsAPALM<T>::_initiation / _correction, which were
-            // copied FROM here; this is the original catching up with its own copies.
+            // two corresponding sites in gsAPALM<T>::_initiation / _correction.
+            // Home-made engineering constant: the floor 1e-6 is relative to the sweep's base
+            // length; no calibration or measurement is recorded. Twenty halvings without a
+            // snap-back reach it (2^-19 = 1.9e-6 >= 1e-6 > 2^-20 = 9.5e-7). It also ends the
+            // no-progress retry below. pde2path's floor is absolute, dsmin = 1e-4
+            // (libs/p2p/stanparam.m:44), and so is the minimal step length Delta s^- of
+            // Wouters (2019), Table 8.1, p.247.
             if (!(math::abs(dLb / dLb0) >= (T)1e-6))
             {
                 // Graceful termination: keep the partial curve.
@@ -796,18 +852,17 @@ bool gsALMExploration<T>::traceSweep(const Job & job, index_t cid, bool backward
         }
 
         // --- Converged step: record the point ---------------------------------
-        // State fidelity: jacobian=TRUE. With jacobian=false this
-        // call reused the corrector's stale m_jacMat -- a tangent belonging to the LAST
-        // CORRECTOR ITERATE, not to the committed point (m_U,m_L) whose stability is
-        // about to be stored. Every stored +-1 `stab` and every `negatives()` count read
-        // below was therefore classified PRE-COMMIT. Re-assembling here costs one extra
-        // Jacobian per ACCEPTED point (not per corrector iteration).
-        // MEASURED NEUTRAL: applying exactly this edit, all six CSV
-        // oracles came back byte-identical -- so those runs are ALSO useless as a
-        // regression gate for it. Note gsALMBase<T>::_step()'s per-iteration
-        // computeStability(false) calls are deliberately left alone; they are a separate,
-        // UNMEASURED question.
-        m_solver->computeStability(true);
+        // State fidelity: jacobian=TRUE. With jacobian=false this call would reuse the
+        // corrector's stale m_jacMat -- a tangent belonging to the LAST CORRECTOR
+        // ITERATE, not to the committed point (m_U,m_L) whose stability is about to be
+        // stored -- and every stored +-1 `stab` and every `negatives()` count read below
+        // would be classified PRE-COMMIT. Re-assembling here costs one extra Jacobian per
+        // ACCEPTED point (not per corrector iteration).
+        // MEASURED NEUTRAL: with jacobian=false the landscape CSVs of the exploration
+        // example runs were byte-identical, so those runs cannot detect a regression
+        // here. Note gsALMBase<T>::_step()'s per-iteration computeStability(false) calls
+        // are deliberately left alone; they are a separate, UNMEASURED question.
+        m_solver->computeStability();
 
         const gsVector<T> Ucur = m_solver->solutionU();
         const T           Lcur = m_solver->solutionL();
@@ -822,8 +877,6 @@ bool gsALMExploration<T>::traceSweep(const Job & job, index_t cid, bool backward
         // corrected point can legitimately sit close to its nudged seed.
         if (stepsTaken > 0)
         {
-            // Part B: own option, no longer DedupTol*1e-2. Default 1e-6
-            // reproduces the old effective value at the default DedupTol = 1e-4.
             const T moveTol = m_options.getReal("MoveTol");
             const bool noProgress =
                 ((Ucur - Uold).norm() <= moveTol * math::max((T)1, Uold.norm())) &&
@@ -877,15 +930,14 @@ bool gsALMExploration<T>::traceSweep(const Job & job, index_t cid, bool backward
                              /*negatives=*/negCur);
         ++stepsTaken;
 
-        // --- C_start dedup (simplified eq. 8.1): rewind a retracing SWEEP ------
-        // Under one-curve-per-direction this removed the whole curve, because the
-        // curve WAS the sweep. Now it rewinds only this sweep: the wrong-side half
+        // --- C_start dedup (simplified Wouters (2019), eq. (8.1), p.245): rewind a retracing SWEEP ---
+        // It rewinds only this sweep: the wrong-side half
         // of a branch is dropped while the genuine half traced by the other sweep
         // of the same curve is kept. That is the mechanism which stops the
         // fall-back half from surviving as an appendage of the child curve.
         // This splits the isRetrace evaluation from the predicate's result so the
         // safety-net telemetry (m_retraceTests/m_retraceFired) counts every EVALUATION,
-        // not just every FIRING -- counting inside the old short-circuited `&&` condition
+        // not just every FIRING -- counting inside a short-circuited `&&` condition
         // would give a 100%-or-undefined rate (isRetrace is only ever reached, hence only
         // ever counted, when it fires).
         //
@@ -904,19 +956,16 @@ bool gsALMExploration<T>::traceSweep(const Job & job, index_t cid, bool backward
         // step from its first below-threshold hit through the end of the sweep, whereas a
         // genuine sweep that merely crosses another stored curve transversally is expected
         // to produce a single below-threshold reading before resuming its climb (untested
-        // in this tree -- no oracle has that shape). A run-length predicate distinguishes
+        // in this module -- no test or example has that shape). A run-length predicate distinguishes
         // the two; a one-hit predicate does not.
         //
-        // The shipped predicate is therefore TWO clauses (RetraceHits, see its own doc
+        // The predicate is therefore TWO clauses (RetraceHits, see its own doc
         // in defaultOptions() for the <=0 / 1 / 2 regimes this one knob spans):
-        //   clause A: stepsTaken == startSteps, below-threshold discards unconditionally
-        //             -- exactly the original decision at that one step. This
-        //             is NOT a hedge, it is a bit-identical-to-the-original
-        //             GUARANTEE: two sweeps in oracle b fire here (both children's
-        //             wrong-side sweep), and nothing in this tree has ever measured step
-        //             startSteps+1 of those sweeps -- the original predicate always truncated
-        //             the trace the moment step StartSteps fired. Dropping clause A would
-        //             make that decision depend on an unmeasured next step.
+        //   clause A: stepsTaken == startSteps, below-threshold discards unconditionally.
+        //             Two sweeps of example_ModifiedBratuExploration fire here (both
+        //             children's wrong-side sweep), and step startSteps+1 of those
+        //             sweeps has never been measured; dropping clause A would make that
+        //             decision depend on an unmeasured next step.
         //   clause B: RetraceHits CONSECUTIVE below-threshold evaluations past
         //             StartSteps (belowRun >= RetraceHits, RetraceHits > 0).
         //             "Consecutive" means consecutive EVALUATIONS of this very block,
@@ -937,11 +986,10 @@ bool gsALMExploration<T>::traceSweep(const Job & job, index_t cid, bool backward
         // keeps m_retraceFired at one per sweep regardless. Do NOT add a belowRun reset in
         // the guard branch: it would change the step at which a later discard fires.
         //
-        // `stepsTaken >= startSteps` (the evaluation guard, unchanged) is
-        // still the floor on when scrutiny starts; only the DECISION inside it changed,
-        // from the original one-hit rule to the two-clause rule above.
+        // `stepsTaken >= startSteps` (the evaluation guard) is
+        // the floor on when scrutiny starts; the DECISION inside it is the two-clause rule above.
         // Complexity: up to MaxPointsPerCurve-StartSteps+1 evaluations per sweep (steps
-        // StartSteps..MaxPointsPerCurve inclusive; was exactly one originally), each
+        // StartSteps..MaxPointsPerCurve inclusive), each
         // O(sum of stored points over all curves != selfCurve) -- see retraceDistance().
         bool retrace = false;
         if (isBranchCurve && stepsTaken >= startSteps)
@@ -950,7 +998,7 @@ bool gsALMExploration<T>::traceSweep(const Job & job, index_t cid, bool backward
             // Diagnostic: call retraceDistance() directly (instead of the
             // isRetrace() boolean wrapper) so the min ratio, the matched
             // curve/point and the threshold are all available to print below --
-            // isRetrace() itself is unchanged and still used everywhere else.
+            // isRetrace() is used everywhere else.
             index_t matchCurve = -1, matchPoint = -1;
             const T    dist  = retraceDistance(Ucur, Lcur, cid, matchCurve, matchPoint);
             const T    thr   = retraceThreshold();
@@ -962,7 +1010,7 @@ bool gsALMExploration<T>::traceSweep(const Job & job, index_t cid, bool backward
             // !spawnedJobsNoticed: without that guard ++m_retraceFired would run at EVERY
             // remaining step of a sweep the spawnedJobs guard below keeps, so one
             // persistently-retracing sweep could dominate the printed "fired N of M" rate.
-            // m_retraceTests still counts every EVALUATION, unchanged.
+            // m_retraceTests counts every EVALUATION.
             if (retrace && !spawnedJobsNoticed) ++m_retraceFired;
             if (verbose)
                 gsInfo << "  [curve " << cid << "] retrace probe: step " << stepsTaken
@@ -975,9 +1023,9 @@ bool gsALMExploration<T>::traceSweep(const Job & job, index_t cid, bool backward
         }
         if (retrace)
         {
-            // If a branch job was already queued from this sweep (possible once the
-            // test above runs at every step past StartSteps, not only once), rewinding
-            // now would orphan it. Keep the sweep in that case (harmless duplicate) to
+            // If a branch job was already queued from this sweep (possible because the
+            // test above runs at every step past StartSteps), rewinding
+            // would orphan it. Keep the sweep in that case (harmless duplicate) to
             // preserve parents; the notice is latched to fire ONCE per sweep (not once
             // per remaining step) via spawnedJobsNoticed below.
             if (spawnedJobs)
@@ -993,12 +1041,12 @@ bool gsALMExploration<T>::traceSweep(const Job & job, index_t cid, bool backward
                     gsInfo << "  [curve " << cid << "] duplicate retrace detected after "
                            << stepsTaken << " steps; discarding this sweep ("
                            << stepsTaken << " points).\n";
-                // Make the data loss visible: a discard can now drop up to
+                // Make the data loss visible: a discard can drop up to
                 // MaxPointsPerCurve accepted points (a PER-SWEEP budget, see its own doc in
                 // defaultOptions()) rather than just <= StartSteps; in the MIXED case
                 // -- this sweep's sibling survives WITH points of its own -- nothing else
-                // warns (traceCurve's two gsWarn's are gated on !anyKept and on "surviving
-                // sweep stored no point at all" respectively, neither of which is this
+                // warns (traceCurve's two gsWarn's are gated on !anyKept (the first) and on "surviving
+                // sweep stored no point at all" (the second), neither of which is this
                 // case). A singular point MARKED during this window --
                 // singular-point detection runs AFTER this block, below -- sets
                 // points.back().isBifurcation = true (a confirmed limit/fold point via
@@ -1009,8 +1057,8 @@ bool gsALMExploration<T>::traceSweep(const Job & job, index_t cid, bool backward
                 // named a point that no longer exists. A BRANCH point cannot do this: it sets
                 // spawnedJobs, which routes detection here through the spawnedJobs-guard
                 // branch above instead, never this one. droppedSingular counts how many such
-                // marked points this discard erased. MEASURED NONZERO on oracle
-                // b's own shipping gate (bare default flags): curve 3's kept sweep detects an
+                // marked points this discard erased. MEASURED NONZERO on
+                // example_ModifiedBratuExploration (default flags): curve 3's kept sweep detects an
                 // inertia flip at step 8 (its first below-threshold hit), classification
                 // FAILS ("critical mode unresolved"), markUnresolvedSingular() marks that same
                 // step's point, and the clause-B discard at step 9 erases it --
@@ -1035,6 +1083,9 @@ bool gsALMExploration<T>::traceSweep(const Job & job, index_t cid, bool backward
                            << " (effective threshold " << retraceThreshold() << "); this "
                            << "curve's sibling sweep may still survive, with or without "
                            << "points of its own.\n";
+                // Home-made convention: a match rewinds only the current sweep (its points and
+                // the branch jobs it queued); the start point condition of Wouters (2019),
+                // eq. (8.1), p.245, instead stops the curve and keeps its points.
                 c.points.erase(c.points.begin() + sweepStartPt, c.points.end());
                 pending.erase  (pending.begin()   + sweepStartJob, pending.end());
                 pendingPt.erase(pendingPt.begin() + sweepStartJob, pendingPt.end());
@@ -1045,11 +1096,19 @@ bool gsALMExploration<T>::traceSweep(const Job & job, index_t cid, bool backward
 
         // --- Singular point detection -----------------------------------------
         // Inertia-based trigger: fire whenever the negative-eigenvalue count of the
-        // tangent changes between the previous and current ACCEPTED point. This
-        // subsumes the old min-eigenvalue sign flip (a 0<->1 count change) and also
+        // tangent changes between the previous and current ACCEPTED point (code:
+        // pde2path libs/p2p/bifdetec.m:21-28, ineg1~=ineg0; BifurcationKit
+        // src/Bifurcations.jl:22-30, detect_bifurcation). This subsumes a
+        // min-eigenvalue sign flip (a 0<->1 count change) and also
         // catches secondary bifurcations on unstable branches (e.g. 1->2 negatives).
         // Skip detection for the first two steps of a branch curve: the switched
         // state starts near-singular and would re-detect the parent bifurcation.
+        // Home-made engineering constant: on a branch sweep no flip is acted on before the
+        // third accepted point (stepsTaken > 2; the first point has no predecessor, so this
+        // suppresses the comparison of points 1 and 2). No calibration or measurement is
+        // recorded for the count 2. Holding the reference inertia while a flip is suppressed
+        // is home-made too; its reason is stated below, and the deferred detection is pinned
+        // by the unit test deferred_inertia_flip_fires_at_step_three.
         const bool flipped = (negPrevAccepted != -1) && (negCur != negPrevAccepted);
         const bool detect  = flipped && (!isBranchCurve || stepsTaken > 2);
 
@@ -1072,6 +1131,13 @@ bool gsALMExploration<T>::traceSweep(const Job & job, index_t cid, bool backward
             // is followed and the reduction is otherwise silent. Explicit integer
             // comparison, not math::abs -- every other use of math::abs in this file
             // is on a value of type T, not on an index_t inertia difference.
+            // Home-made convention: a change of negatives() by |dneg| >= 2 is one branch point
+            // of multiplicity >= 2 or several simple crossings inside one step; one crossing is
+            // followed and the reduction is recorded on the point
+            // (gsALMLandscape<T>::Point::multiplicityReduced). Wouters (2019), Def. 7.2, p.205,
+            // defines the multiplicity as dim of the kernel of the full Jacobian minus 1;
+            // Remark 7.4, p.207, notes that a perturbation can miss curves at higher
+            // multiplicity.
             const index_t dneg = negCur - negPrevAccepted;
             const bool multReduced = (dneg > 1) || (dneg < -1);
             if (multReduced)
@@ -1079,12 +1145,13 @@ bool gsALMExploration<T>::traceSweep(const Job & job, index_t cid, bool backward
                        << " over lambda in [" << Lold << "," << Lcur << "] (inertia "
                        << negPrevAccepted << " -> " << negCur << ") is reduced to ONE "
                           "simple crossing: at most one branch is followed. "
-                          "gsALMBase::computeBranchTangent resolves the emanating "
+                          "the solver's computeBranchTangent resolves the emanating "
                           "tangent only at a simple (multiplicity-1) branch point. The "
                           "stored singular point is flagged multiplicityReduced = true.\n";
 
             // --- Localize: bisect the accepted-point interval on the tangent -------
-            // inertia (pde2path bifdetec.m:42-99 shape) BEFORE classifying, instead of
+            // inertia (pde2path bifdetec.m:42-100 shape; pde2path, too, classifies only after
+            // that loop, bifdetec.m:100-129) BEFORE classifying, instead of
             // classifying at the (possibly coarse) accepted-point grid on a tangent
             // assembled at the wrong end of it (see the class doxygen).
             gsVector<T> Uloc; T Lloc; T bracket;
@@ -1098,8 +1165,16 @@ bool gsALMExploration<T>::traceSweep(const Job & job, index_t cid, bool backward
             // both bisection bounds relaxed: BisecMax doubled reopens the "BisecMax"
             // exit, BisecLengthFloor halved reopens the retreat-below-floor exit, and
             // the routine is deterministic, so relaxing BOTH is what makes a second
-            // attempt able to reach a different outcome. AUTO discards-and-re-probes;
-            // pde2path saves-or-discards on |Re mu|.
+            // attempt able to reach a different outcome. AUTO discards-and-re-probes (not verified
+            // against the primary code); pde2path saves-or-discards on |Re mu|
+            // (libs/p2p/bifdetec.m, near line 106).
+            // Home-made engineering constant: attempt N runs at BisecMax*2^N and
+            // BisecLengthFloor*2^-N, saturating, so the first call and R retries spend at most
+            // BisecMax*(2^(R+1)-1) probes, 30 at the defaults (BisecMax 10, LocalizeRetries 1),
+            // each one solver step(). No calibration or measurement is recorded for the factor
+            // 2 or the default 1; the retry is pinned by the unit tests
+            // localization_failure_is_recovered_by_the_retry and
+            // second_localization_retry_buys_a_measurably_different_probe_budget.
             const index_t nRetries = m_options.getInt("LocalizeRetries");
             index_t attemptsUsed = 0;
             if (!localized && nRetries > 0)
@@ -1157,7 +1232,7 @@ bool gsALMExploration<T>::traceSweep(const Job & job, index_t cid, bool backward
                 // LOCALIZATION-FAILURE. Not a single bisection probe
                 // converged, so no point near the crossing is available to classify
                 // or store; the honest "unresolved singular point" marking attaches
-                // here. Fall back to the coarse post-crossing point, as today -- it is
+                // here. Fall back to the coarse post-crossing point -- it is
                 // flagged isBifurcation=true, equilibrium=false, unresolved=true, so it
                 // is never indistinguishable from a certified bifurcation. The failed
                 // bracket (Lold,Lcur) and the total probe count over the first attempt
@@ -1187,7 +1262,7 @@ bool gsALMExploration<T>::traceSweep(const Job & job, index_t cid, bool backward
                 // null-vector guess below -- nothing may touch the solver between
                 // this call and computeSingularPoint on the branch-point path.
                 //
-                // Fix 4: restore the SWEEP's
+                // Restore the SWEEP's
                 // arc length here, BEFORE seeding the singular-point solve.
                 // _localizeCrossing's bisection probes leave m_solver's arc length at
                 // whatever the LAST probe used -- a probe-sized length (bracket width
@@ -1198,17 +1273,17 @@ bool gsALMExploration<T>::traceSweep(const Job & job, index_t cid, bool backward
                 // length is installed when it starts. Leaving a probe-sized length in
                 // place made that stage's own steps tiny and, MEASURED on the pitchfork
                 // unit-test fixtures (8 branch-point solves, MaxIter=50), it consumed 22
-                // iterations before this restore and 11 after (identical across all 8;
+                // iterations without this restore and 11 with it (identical across all 8;
                 // the unrelated riks_fold_extended_solve fixture stayed at 49 either
-                // way, see the task report) -- a real, reproducible ~2x reduction, NOT
+                // way) -- a real, reproducible ~2x reduction, NOT
                 // full-budget exhaustion on this toy problem. No correctness impact was
                 // observed -- the worst case leaves (U,L) at the already-localized point
-                // -- this is a wasted-work / robustness fix only.
+                // -- the restore only saves work and adds robustness.
                 m_solver->setLength(dLb);
                 m_solver->setSolution(Uloc, Lloc);
                 bool isBranch = false;
                 bool classificationThrew = false;
-                try { isBranch = m_solver->isBifurcation(/*jacobian=*/true); }
+                try { isBranch = m_solver->isBifurcation(); }
                 catch (...) { classificationThrew = true; } // -> honest-failure handling below
 
                 if (!isBranch)
@@ -1218,7 +1293,7 @@ bool gsALMExploration<T>::traceSweep(const Job & job, index_t cid, bool backward
                     // critical mode failed to resolve; singularPointVerdict() is the
                     // machine-readable discriminator, queried right after the call.
                     const bool unresolved = !classificationThrew &&
-                        (m_solver->singularPointVerdict() == gsALMBase<T>::SPverdict::Unresolved);
+                        (m_solver->singularPointVerdict() == gsALMExplorationSolver<T>::singularPoint::Unresolved);
 
                     if (classificationThrew || unresolved)
                     {
@@ -1275,13 +1350,13 @@ bool gsALMExploration<T>::traceSweep(const Job & job, index_t cid, bool backward
                     // termination test, whichever one is active -- so it is stored
                     // equilibrium = true REGARDLESS of spCertified below; a solve that did NOT
                     // converge is stored equilibrium = false (see the failure branch, which
-                    // also sets unresolved = true). spCertified therefore no longer decides the
-                    // STORED flag; it keeps controlling whether the termination test just met
+                    // also sets unresolved = true). spCertified therefore does not decide the
+                    // STORED flag; it controls whether the termination test just met
                     // is the STRICTER composite one (||K_T.V|| AND the TolF/TolU equilibrium
                     // residuals) or ||K_T.V|| alone -- a RUN-LEVEL property of the solver
                     // option, not a per-row one. A consumer that needs the stronger certificate
                     // must read the caller's own SingularPointComposite setting; the
-                    // replacement filter for "give me a certified singular point" is
+                    // filter for "give me a certified singular point" is
                     // isBifurcation == true && stability == 0 (this point), and "give me only
                     // the ones a solve actually resolved" is !unresolved -- see
                     // gsALMLandscape<T>::Point::equilibrium / Point::unresolved.
@@ -1299,25 +1374,23 @@ bool gsALMExploration<T>::traceSweep(const Job & job, index_t cid, bool backward
                     //       therefore gets the WEAKER (||K_T.V||-only) termination test even
                     //       though it asked for the composite one -- silently, because there is
                     //       no public accessor for the applied state -- while the stored point
-                    //       is still (correctly, under the new semantics) equilibrium = true:
-                    //       it met the test that actually ran. The contract is unchanged: apply
+                    //       is still (correctly) equilibrium = true:
+                    //       it met the test that actually ran. The contract: apply
                     //       your options before handing the solver over if you want the
                     //       stronger test to be the one that ran.
                     const bool spCertified =
-                        m_solver->options().getSwitch("SingularPointComposite");
+                        m_solver->compositeSingularPoint();
 
-                    // testPoint=false: the classification just ran, above, on this very
-                    // point and this very tangent (isBifurcation(true)), and it left m_V
-                    // as the extended solve's initial null vector. jacobian is INERT when
-                    // testPoint==false (gsALMBase.hpp:524: the tangent is only
-                    // re-assembled inside the testPoint branch), so passing false here
-                    // reuses that same tangent rather than re-assembling it for nothing.
+                    // computeSingularPoint does not re-classify: the classification just
+                    // ran, above, on this very point and this very tangent, and the extended
+                    // solve starts from the critical mode at (Uloc,Lloc), that same point
+                    // (gsALMExplorationAdapter passes switchBranch=false, jacobian=false,
+                    // testPoint=false; jacobian is inert when testPoint==false, the tangent
+                    // is only re-assembled inside the testPoint branch of
+                    // gsALMBase::_computeSingularPoint).
                     gsStatus spStatus = gsStatus::NotConverged;
                     try {
-                        spStatus = m_solver->computeSingularPoint(Uloc, Lloc,
-                                                                  /*switchBranch=*/false,
-                                                                  /*jacobian=*/false,
-                                                                  /*testPoint=*/false);
+                        spStatus = m_solver->computeSingularPoint(Uloc, Lloc);
                     } catch (...) { spStatus = gsStatus::OtherError; }
 
                     if (spStatus != gsStatus::Success)
@@ -1341,8 +1414,8 @@ bool gsALMExploration<T>::traceSweep(const Job & job, index_t cid, bool backward
                     {
                         const gsVector<T> Ustar = m_solver->solutionU();
                         const T           Lstar = m_solver->solutionL();
-                        const gsVector<T> V     = m_solver->solutionV();
-                        const T           tau   = m_solver->options().getReal("Perturbation");
+                        const gsVector<T> V     = m_solver->criticalMode();
+                        const T           tau   = m_solver->perturbation();
                         const T           vnorm = V.norm();
 
                         // The converged extended-solve singular
@@ -1362,9 +1435,9 @@ bool gsALMExploration<T>::traceSweep(const Job & job, index_t cid, bool backward
                         // equilibrium = true unconditionally, NOT
                         // spCertified. spStatus == Success means the extended solve met ITS
                         // OWN termination test (see the provenance note above); that is the
-                        // new definition of equilibrium. SingularPointComposite keeps
-                        // controlling whether that test was the stricter composite one, but
-                        // no longer decides the stored flag -- it stays in use below only to
+                        // definition of equilibrium. SingularPointComposite
+                        // controls whether that test was the stricter composite one, but
+                        // does not decide the stored flag -- it is used below only to
                         // pick the right gsWarn.
                         m_landscape.addPoint(cid, Ustar, Lstar, /*stability=*/0,
                                              spHaveGeometry ? &spDeformed : nullptr,
@@ -1393,7 +1466,7 @@ bool gsALMExploration<T>::traceSweep(const Job & job, index_t cid, bool backward
                         // on a sweep's very first crossing that is the sweep's own start state,
                         // still a valid incoming tangent.
                         gsVector<T> tau1U; T tau1L = 0;
-                        const typename gsALMBase<T>::branchTangent::type bt =
+                        const typename gsALMExplorationSolver<T>::branchTangent::type bt =
                             m_solver->computeBranchTangent(Ustar, Lstar, V,
                                                            Ucur - Uold, Lcur - Lold,
                                                            tau1U, tau1L);
@@ -1411,13 +1484,13 @@ bool gsALMExploration<T>::traceSweep(const Job & job, index_t cid, bool backward
                                    << Lstar << ": bt=" << (int)bt << ", tau1L=" << tau1L
                                    << ", ||tau1U||=" << tau1U.norm() << ".\n";
 
-                        if (bt == gsALMBase<T>::branchTangent::Success ||
-                            bt == gsALMBase<T>::branchTangent::TrivialBranch)
+                        if (bt == gsALMExplorationSolver<T>::branchTangent::Success ||
+                            bt == gsALMExplorationSolver<T>::branchTangent::TrivialBranch)
                         {
-                            // TANGENT path (swibra ABE resolved). A design of "ONE job regardless of
-                            // BranchPoints, +tau1/-tau1 are the two sweeps of that one job"
-                            // rests on a premise that is FALSE for gsALMLoadControl and
-                            // MEASURED to be so: traceSweep ties the predictor OFFSET sign to
+                            // TANGENT path (swibra ABE resolved). One job PER SIGN, not one job whose two
+                            // sweeps are +tau1/-tau1: that single job rests on a premise that is FALSE for
+                            // gsALMLoadControl and MEASURED to be so: traceSweep ties the
+                            // predictor OFFSET sign to
                             // the sweep's ARC-LENGTH direction (backward), but LoadControl's own
                             // predictor() never reads the installed secant beyond that first
                             // step -- it marches lambda by the raw SIGN of `len` (== the
@@ -1429,25 +1502,26 @@ bool gsALMExploration<T>::traceSweep(const Job & job, index_t cid, bool backward
                             // ONE of the two signs reachable; the other's sweep decreases lambda
                             // and collapses back onto the trivial solution before it ever
                             // reaches the branch. MEASURED: unittest fixture
-                            // symmetric_branches_or_dedup (gsALMLoadControl, an internal
-                            // scratch check) -- one child curve, u2 range clamped to [0,+X],
+                            // symmetric_branches_or_dedup driven with gsALMLoadControl -- one child
+                            // curve, u2 range clamped to [0,+X],
                             // haveNeg never true, independent of BranchEscape.
                             //
-                            // Fix: mirror the FALLBACK path's structure -- one job PER SIGN
+                            // One job per sign is also what BifurcationKit does at a pitchfork (code:
+                            // src/bifdiagram/BifurcationDiagram.jl:196-212, the mirrored branch with
+                            // _ampfactor = -1); Wouters (2019), Alg. 8.1 lines 40-53, p.252-253,
+                            // loops over all tangent directions.
+                            // This mirrors the FALLBACK path's structure -- one job PER SIGN
                             // (BranchPoints signs, matching the fallback path's own loop and its
                             // documented driver default of 1 = "+ only"), each job's tangent
-                            // FIXED to sign*tau1. traceSweep is untouched: within one job, its
+                            // FIXED to sign*tau1. Within one job, traceSweep's
                             // FORWARD sweep (backward=false, s=+1) carries +sign*tau1 as the
                             // predictor offset with lambda INCREASING -- the "correct-side"
                             // sweep for that sign -- and its BACKWARD sweep carries -sign*tau1
                             // with lambda decreasing -- the "wrong-side" sweep, expected to
                             // fail/retrace, exactly as the fallback path's own wrong-side sweep
                             // is cheap by comparison (see its comment below). At the library
-                            // default BranchPoints=2 this reproduces the OLD two-job dedup
-                            // behaviour for a (near-)symmetric bifurcation; at BranchPoints=1
-                            // (both example drivers' own default) this spawns exactly the SAME
-                            // single job (sign=+1) as before -- MEASURED bit-identical on
-                            // example_ModifiedBratuExploration (see the task report's A/B).
+                            // default BranchPoints=2 both signs are spawned; at BranchPoints=1
+                            // (both example drivers' own default) exactly one job (sign=+1) is spawned.
                             //
                             // Dedup key: normalised sign*tau1U, or sign*Vhat if tau1U happens to
                             // have zero norm (unreachable in practice -- computeBranchTangent
@@ -1499,7 +1573,7 @@ bool gsALMExploration<T>::traceSweep(const Job & job, index_t cid, bool backward
                                 if (verbose)
                                     gsInfo << "  [curve " << cid << "] queued branch job at lambda=" << Lstar
                                            << " (tangent path, sign " << sign << ", outcome "
-                                           << (bt == gsALMBase<T>::branchTangent::Success
+                                           << (bt == gsALMExplorationSolver<T>::branchTangent::Success
                                                ? "Success" : "TrivialBranch")
                                            << ", both directions along +-sign*tau1).\n";
                             }
@@ -1508,11 +1582,11 @@ bool gsALMExploration<T>::traceSweep(const Job & job, index_t cid, bool backward
                         {
                             // FALLBACK-NUDGE path: the ABE emanating tangent could not be
                             // resolved (ModeUnresolved / Degenerate / AssemblyFailed). Fall back
-                            // to switchBranch()'s nudge predictor U*+-V/Perturbation, unchanged.
+                            // to switchBranch()'s nudge predictor U*+-V/Perturbation.
                             const char * btName =
-                                (bt == gsALMBase<T>::branchTangent::ModeUnresolved) ? "ModeUnresolved" :
-                                (bt == gsALMBase<T>::branchTangent::Degenerate)     ? "Degenerate"     :
-                                (bt == gsALMBase<T>::branchTangent::AssemblyFailed) ? "AssemblyFailed" :
+                                (bt == gsALMExplorationSolver<T>::branchTangent::ModeUnresolved) ? "ModeUnresolved" :
+                                (bt == gsALMExplorationSolver<T>::branchTangent::Degenerate)     ? "Degenerate"     :
+                                (bt == gsALMExplorationSolver<T>::branchTangent::AssemblyFailed) ? "AssemblyFailed" :
                                                                                        "Unknown";
                             gsWarn << "gsALMExploration: computeBranchTangent could not resolve "
                                       "the emanating branch tangent at lambda=" << Lstar
@@ -1531,7 +1605,7 @@ bool gsALMExploration<T>::traceSweep(const Job & job, index_t cid, bool backward
                                 // would therefore trace away from the branch the job
                                 // was created for whenever the bifurcation is subcritical -- e.g.
                                 // the modified-Bratu A-B pitchfork, whose curve B exists only at
-                                // mu < mu*, so every branch job was doomed by construction.
+                                // mu < mu*, so every such branch job would be doomed by construction.
                                 //
                                 // Both directions are swept rather than one being CHOSEN from the
                                 // emanating tangent: on THIS path the ABE above could not resolve
@@ -1564,19 +1638,17 @@ bool gsALMExploration<T>::traceSweep(const Job & job, index_t cid, bool backward
                                 // as a retrace and IS captured on this problem, dropping the whole
                                 // curve), while 4.0 gives 0.1625 (factor 2.35, clear).
                                 //
-                                // A hardcoded margin here
-                                // was calibrated as an EQUALITY at exactly ONE driver's ONE locus
+                                // The margin is not hard-coded: the one calibrated value
                                 // (example_ModifiedBratuExploration's A-B point, margin 1.2458 =
-                                // 1.0/(0.069282*11.5858)) and applied UNCONDITIONALLY to every
-                                // caller. At the LIBRARY default Perturbation=1e3 (gsALMBase.hpp,
-                                // nudgeBase=1e-3) that margin floors the nudge to
+                                // 1.0/(0.069282*11.5858), an EQUALITY at ONE locus of ONE driver)
+                                // would, at the LIBRARY default Perturbation=1e3 (gsALMBase.hpp,
+                                // nudgeBase=1e-3), floor the nudge to
                                 // 1.2458*retraceThreshold()*max(1,||Ustar||), which for an ordinary
                                 // PDE state norm is ~1e2-1e4x the documented 1/Perturbation scale
-                                // -- i.e. the floor would be ACTIVE, and Perturbation effectively
-                                // INERT, for essentially every caller that does not override it,
-                                // with no way to opt out. RetraceBallFloor (defaultOptions(),
-                                // <= 0 = disabled) fixes this: the floor is now driver-selected,
-                                // not library-imposed, and no library-derived margin is asserted --
+                                // -- the floor would be ACTIVE, and Perturbation effectively INERT,
+                                // for essentially every caller. RetraceBallFloor (defaultOptions(),
+                                // <= 0 = disabled) makes the floor driver-selected, and no
+                                // library-derived margin is asserted --
                                 // see the option's own doc for why. margin <= 0 makes this block
                                 // bit-identical to the unfloored nudge (nudgeMag == nudgeBase
                                 // always, no gsInfo line, Perturbation never overridden).
@@ -1683,8 +1755,7 @@ bool gsALMExploration<T>::traceSweep(const Job & job, index_t cid, bool backward
             m_solver->setIndicator(curIndicator);
             // m_deltaU is NOT restored here: it is polluted by the probes exactly as
             // it is already polluted by the corrector, and gsALMBase.hpp's own note
-            // in _computeSingularPoint records that staleness as pre-existing and out
-            // of scope for this fix -- unchanged in kind by this restore.
+            // in _computeSingularPoint records that staleness.
         }
 
         // Advance the pre-crossing memory and restore the base arc length.
@@ -1699,8 +1770,12 @@ bool gsALMExploration<T>::traceSweep(const Job & job, index_t cid, bool backward
 
         if (stepGrowth)
         {
-            // pde2path sscontrol.m:39, p.sol.ds = ds*p.nc.dsincfac with dsincfac = 2,
-            // fired on a "very good step" (iter < dsinciter = imax/2, stanparam.m:50).
+            // pde2path sscontrol.m:35-41 (the line 39 itself not verified against the primary
+            // code): p.sol.ds = ds*p.nc.dsincfac, fired on a "very good step" (iter < dsinciter;
+            // dsinciter = imax/2, dsincfac = 2, stanparam.m:50-51). The test below is
+            // itersCur <= growIter, i.e. it also fires at itersCur == growIter (growIter is the
+            // solver's MaxIter/2 while StepGrowthIter is negative (default -1), the analogue of
+            // dsinciter, and the value of StepGrowthIter otherwise).
             // The clamp is on |dLb|: dLb < 0 on a backward sweep and dLb0 is the
             // SIGNED base length, so a magnitude comparison is the only correct one.
             const T dLbPrev = dLb;
@@ -1736,6 +1811,12 @@ bool gsALMExploration<T>::_localizeCrossing(const gsVector<T> & Uold, T Lold, in
     const index_t bisecMax = m_options.getInt("BisecMax");
     // Relative floor: an ABSOLUTE ds would be a moving target under a
     // state-dependent arc-length metric (Scaling=-1), see the option doxygen.
+    // Home-made engineering constant: 1e-6 of the base length; no calibration or measurement
+    // is recorded. pde2path's dsminbis = 1e-9 is absolute (libs/p2p/stanparam.m:62). When
+    // every probe converges the bracket after k probes is |dLb|*2^-k, and the BisecMax test
+    // runs first, so at BisecMax = 10 the floor ends the bisection only if
+    // |dLb| <= 2^9*1e-6*|dLb0| = 5.1e-4*|dLb0|. The termination reasons are pinned by the
+    // unit test localize_crossing_bracket_termination_reason_is_pinned.
     const T       floor    = m_options.getReal("BisecLengthFloor") * math::abs(dLb0);
 
     // Bracket on the arc-length parameter s in [0,dLb], measured from (Uold,Lold):
@@ -1772,7 +1853,7 @@ bool gsALMExploration<T>::_localizeCrossing(const gsVector<T> & Uold, T Lold, in
         {
             // Converged probe: fresh tangent and inertia at the probe, exactly the
             // call the sweep makes on an accepted point.
-            m_solver->computeStability(true);
+            m_solver->computeStability();
             const index_t     negProbe = m_solver->negatives();
             const gsVector<T> Uprobe   = m_solver->solutionU();
             const T           Lprobe   = m_solver->solutionL();
@@ -1823,8 +1904,7 @@ bool gsALMExploration<T>::_localizeCrossing(const gsVector<T> & Uold, T Lold, in
 template <class T>
 gsStatus gsALMExploration<T>::solve(const gsVector<T> & U0, T L0)
 {
-    // Delegate to the multi-seed overload with a single seed (bit-identical to
-    // the previous single-seed implementation).
+    // Delegate to the multi-seed overload with a single seed.
     std::vector<std::pair<gsVector<T>,T> > seeds(1, std::make_pair(U0, L0));
     return solve(seeds);
 }
@@ -1846,7 +1926,7 @@ gsStatus gsALMExploration<T>::solve(const std::vector<std::pair<gsVector<T>,T> >
 
     // ONE seed job per seed (U0,L0), parent -1, tracing FORWARD first and then
     // BACKWARD into the same curve -- the two halves of a seed state are two ends
-    // of ONE locus, not two curves (thesis Alg. 8.1 lines 17-23; see traceCurve).
+    // of ONE locus, not two curves (Wouters (2019), Alg. 8.1 lines 17-23, p.252-253; see traceCurve).
     // At a pristine rest state (U0=0, L0=0) only the forward direction is swept:
     // there is nothing behind the undeformed configuration, so a backward sweep
     // only re-explores the forward branch mirrored. That is the same condition

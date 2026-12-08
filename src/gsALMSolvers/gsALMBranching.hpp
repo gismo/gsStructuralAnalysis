@@ -151,15 +151,30 @@ gsALMBranching<T>::gsALMBranching(const BranchJacobian_t & jac, const gsVector<T
     FDStep and FDStep3 balance truncation against roundoff:
     - a CENTRAL FIRST difference (Fmumu, FpsiMu, Fpsipsi) has truncation error
       \f$O(\varepsilon^2)\|D^3\|\f$ and roundoff error \f$O(\mathrm{eps}\|K\|/\varepsilon)\f$, so the
-      truncation+roundoff sum is minimised at \f$\varepsilon\sim\mathrm{eps}^{1/3}\f$;
+      truncation+roundoff sum is minimised at \f$\varepsilon\sim\mathrm{eps}^{1/3}\f$ (Wouters (2019) (5.2)-(5.5),
+      p. 110). The same balance is derived in Allgower & Georg, Introduction to Numerical Continuation Methods,
+      (10.3.24)-(10.3.27), p. 110: a cancellation error \f$2C\delta/(2\varepsilon)\f$, with \f$\delta\f$ the
+      relative machine error and C a typical magnitude of the function, against a truncation error
+      \f$|\psi^{(3)}(0)|\varepsilon^2/6\f$, minimised up to O(1) factors at
+      \f$\varepsilon\approx\delta^{1/3}\f$;
     - a SECOND difference (D3F, the 4-point polarised form) has truncation \f$O(\varepsilon^2)\f$
       and roundoff \f$O(\mathrm{eps}\|K\|/\varepsilon^2)\f$, minimised at
-      \f$\varepsilon\sim\mathrm{eps}^{1/4}\f$ (thesis-errata "Numerical flags").
+      \f$\varepsilon\sim\mathrm{eps}^{1/4}\f$ (Wouters (2019) p. 111, after (5.8)).
+      Home-made (derived below): with truncation \f$C_1\varepsilon^2\f$ against roundoff
+      \f$C_2\delta/\varepsilon^2\f$, \f$\mathrm{d}/\mathrm{d}\varepsilon(C_1\varepsilon^2 + C_2\delta/\varepsilon^2)
+      = 2C_1\varepsilon - 2C_2\delta/\varepsilon^3 = 0\f$ gives \f$\varepsilon^4 = C_2\delta/C_1\f$, i.e.
+      \f$\varepsilon\sim\delta^{1/4}\f$ with \f$\delta=\mathrm{eps}\f$. The rule is stated in Wouters (2019)
+      p. 111, which cites Kelley (1995), where it is not stated; no textbook source for the fourth-root rule
+      was found. The book cited above uses the cube root also for second differences (p. 90).
     Both steps are ABSOLUTE, in the units of U (and of L for the λ-derivatives) -- the same
     convention as gsALMBase's BranchTangentPerturbation -- until multiplied by the state-scale
     factors s_U = max(‖U‖₂,FDScaleFloor), s_L = max(|L|,FDScaleFloor): with FDScaleFloor = 1 and
     ‖U‖₂,|L| ≤ 1 (s_U = s_L = 1) every step is bit-identical to the unscaled form; otherwise the
     perturbation is RELATIVE to the state, ≈ FDStep (resp. FDStep3) per entry.
+    Analogous state scaling: Trilinos LOCA `LOCA_DerivUtils.C` (epsVector, epsScalar), whose
+    floor is additive rather than a max().
+
+    Reference: M. Wouters, Automatic exploration techniques for the numerical continuation of large-scale nonlinear systems, PhD thesis, Universiteit Antwerpen, 19 Sep 2019, https://repository.uantwerpen.be/docman/irua/dbe220/161765.pdf
 */
 template <class T>
 gsOptionList gsALMBranching<T>::defaultOptions()
@@ -178,7 +193,7 @@ gsOptionList gsALMBranching<T>::defaultOptions()
       "noise floor. Same quantity and default as gsALMBase's cosine test SingularPointTestTol", 1e-4);
     opt.addReal("LoadShareTol", "The incoming tangent's Euclidean load share, "
       "share = |Ldot|/sqrt(|Udot|^2+Ldot^2); share > LoadShareTol selects the Tangent rule, under "
-      "which F_mu in R(F_psi) exactly (Allgower-Georg curve argument), whatever rangeResidual says. "
+      "which F_mu in R(F_psi) exactly (curve argument, see analyse()), whatever rangeResidual says. "
       "Same default as gsALMBase's BranchTangentTol. Meaningful only when U and L are commensurately "
       "scaled; under a secant of arclength ds at a fold, share ~= kappa*ds/2 (kappa = d^2L/ds^2)",
       1e-2);
@@ -192,12 +207,13 @@ gsOptionList gsALMBranching<T>::defaultOptions()
     opt.addReal("FDStep", "State-scaled step (units of U, or of L for the lambda-derivatives, "
       "times s_U resp. s_L -- see FDScaleFloor) for the first-difference FD kit (Fmumu, FpsiMu, "
       "Fpsipsi). A central first difference has truncation O(eps_step^2) and roundoff "
-      "O(machineEps/eps_step), so the optimum is eps_step ~ machineEps^(1/3)",
+      "O(machineEps/eps_step), so the optimum is eps_step ~ machineEps^(1/3) (Allgower & Georg, "
+      "Introduction to Numerical Continuation Methods, (10.3.24)-(10.3.27), p. 110)",
       math::pow(std::numeric_limits<T>::epsilon(), T(1)/T(3)));
     opt.addReal("FDStep3", "State-scaled step (times s_U -- see FDScaleFloor) for D3F and "
       "D3FMixed. A second difference has O(eps_step^2) "
       "truncation and O(machineEps/eps_step^2) roundoff, so the optimum is eps_step ~ machineEps^(1/4) "
-      "(thesis-errata \"Numerical flags\")", math::pow(std::numeric_limits<T>::epsilon(), T(1)/T(4)));
+      "(Wouters (2019) p. 111, after (5.8))", math::pow(std::numeric_limits<T>::epsilon(), T(1)/T(4)));
     opt.addReal("FDScaleFloor", "State-scale floor for the whole FD kit: s_U = max(|U|_2,FDScaleFloor), "
       "s_L = max(|L|,FDScaleFloor); FDStep and FDStep3 are multiplied by s_U (displacement "
       "steps) or s_L (load steps), so the relative perturbation per entry is ~= FDStep whenever "
@@ -212,7 +228,8 @@ gsOptionList gsALMBranching<T>::defaultOptions()
 template <class T>
 gsMatrix<T> gsALMBranching<T>::_lcgBlock(index_t n, index_t p) const
 {
-    // Numerical Recipes 32-bit LCG, the same constants gsALMBase::_computeCriticalMode seeds its
+    // Numerical Recipes 32-bit LCG (ranqd1, §7.1; constants seen in a secondary
+    // source, not verified against the book), the same constants gsALMBase::_computeCriticalMode seeds its
     // own critical-mode inverse power iteration with. ONE continuous stream filled column-major:
     // column 0 (the first n draws) is bit-identical to that start vector, and every later
     // column continues the same stream rather than restarting from a nearby seed -- an LCG
@@ -231,7 +248,8 @@ gsMatrix<T> gsALMBranching<T>::_lcgBlock(index_t n, index_t p) const
 template <class T>
 void gsALMBranching<T>::_orthonormalize(gsMatrix<T> & V) const
 {
-    // Modified Gram-Schmidt, two passes ("twice is enough"): a single classical-GS pass loses
+    // Modified Gram-Schmidt, two passes ("twice is enough"; Giraud et al. (2005), shown for classical
+    // GS, not verified for MGS): a single classical-GS pass loses
     // orthogonality completely once the columns are nearly parallel, which is exactly the state
     // the shifted solve produces next to an exact kernel (see computeKernel's doxygen).
     const index_t p = V.cols();
@@ -258,6 +276,17 @@ gsALMBranching<T>::_ladder(const typename gsSparseSolver<T>::uPtr & solver, cons
     // when the factorisation succeeds AND its own first-sweep solve of V0 is finite in every
     // column, so a factorisation that "succeeds" numerically but returns garbage on this
     // particular block is rejected too.
+    //
+    // Home-made engineering constant: the rungs σ = 1e-12·dmax, 1e-10·dmax, 1e-8·dmax (dmax =
+    // max(1,max_k|M_kk|); 1e-12, ×100 per attempt, 3 attempts). They guard an exactly or nearly
+    // singular M on which the unshifted factorisation fails or returns a non-finite solve. The
+    // floor of dmax at 1 is derived: for M = 0 (the two-cylinder point) dmax = 1 and M + σI = σI
+    // is regular. The three values are those of the retry in gsALMBase's extended-system solve
+    // (code: gsALMBase.hpp, factorizeShifted), whose comment gives its purpose (an inexact-Newton
+    // perturbation) but no calibration; no calibration or measurement of 1e-12, the factor 100 or
+    // the three attempts is recorded. Both paths are exercised: TEST(runA_d4w_double_ldlt) takes
+    // a shifted rung (shift > 0), TEST(runC_near_singular_unshifted) the unshifted path
+    // (shift == 0).
     shift = 0;
     solver->compute(M);
     if (solver->info() == gsEigen::Success)
@@ -440,6 +469,17 @@ gsALMBranching<T>::computeKernel(const gsSparseMatrix<T> & K, bool transpose, ke
                 return status::FactorizationFailed;
         }
         _orthonormalize(W);
+        // Home-made (derived below): rotation- and sign-blind subspace change. V (previous) and W
+        // (new) are n×p with orthonormal columns and P = I − WWᵀ is an orthogonal projector, so
+        // dist² = ‖PV‖_F² = tr(VᵀPV) = tr(VᵀV) − ‖WᵀV‖_F² = p − ‖WᵀV‖_F². W → WQ leaves WWᵀ
+        // unchanged and V → VQ (Q orthogonal) gives ‖PVQ‖_F = ‖PV‖_F, so neither a rotation nor a
+        // sign flip of the columns registers. dist = 0 ⇔ PV = 0 ⇔ span V ⊆ span W, i.e. equal
+        // spans, both having dimension p. Forming sqrt(1−cos²θ) instead would cancel: cos θ =
+        // 1 − θ²/2 + O(θ⁴) rounds to 1 once θ²/2 is below the unit roundoff, i.e. θ ≲ sqrt(eps)
+        // ≈ 1.5e-8 in double. Assumes orthonormal V and W up to rounding; _orthonormalize leaves
+        // a (near-)zero column unnormalised.
+        // Home-made; derivation open: that dist bounds the sine of the largest principal angle
+        // from above (computeKernel's doxygen) is the principal-angle identity, not derived here.
         dist = (V - W*(W.transpose()*V)).norm();
         V = W;
         ++iterations;
@@ -497,6 +537,21 @@ gsALMBranching<T>::computeKernel(const gsSparseMatrix<T> & K, bool transpose, ke
         certPrev  = Cd;
         sigmaPrev = sigmaK;
 
+        // Home-made (derived below): the two-clause stop rule. Let M be symmetric with λ ≠ 0, x and
+        // y orthonormal eigenvectors with eigenvalues λ and µ, and b = cosθ·x + sinθ·y. Then
+        // ‖Mb‖² = λ²cos²θ + µ²sin²θ. Inside a ±λ pair (µ = −λ), ‖Mb‖ = |λ| for every θ: σ settles
+        // while b, and with it dist, keeps rotating; this is the case the second clause is for.
+        // Otherwise the relative deviation of σ from |λ| is (‖Mb‖²−λ²)/(2λ²) + O(θ⁴) =
+        // θ²(µ²−λ²)/(2λ²), quadratic in θ, so a deviation δ corresponds to
+        // θ ≈ sqrt(2δλ²/|µ²−λ²|): about 1e-4 for δ = 1e-8 when |µ²−λ²|/λ² is O(1). Assumptions:
+        // symmetric M, b within the span of two eigenvectors, an O(1) relative gap |µ²−λ²|/λ².
+        // Home-made; derivation open: that a σ-change of KernelIterTol "certifies a ~1e-4
+        // vector-angle accuracy" (computeKernel's doxygen) also assumes that the change between two
+        // sweeps bounds the remaining error, which is not derived here.
+        // Home-made engineering constant: one tolerance, KernelIterTol = 1e-8, serves both
+        // clauses. The recorded case is TEST(kernel_stop_clause2_and_first_sweep) in
+        // gsALMBranching_test.cpp: K = diag(0,0,0.5,−0.5,5) converges by the second clause within
+        // 20 sweeps while subspaceChange stays above 1e-7. No other calibration is recorded.
         if (dist <= KernelIterTol || (certChange <= KernelIterTol && trailChange <= KernelIterTol))
         {
             converged = true;
@@ -534,6 +589,13 @@ gsALMBranching<T>::computeKernel(const gsSparseMatrix<T> & K, bool transpose, ke
     else
         result.residuals = gsVector<T>::Zero(p);
 
+    // Home-made (derived below): Ritz values. MB = Z·VsvdRev = M·V·VsvdRev = M·block by
+    // associativity. V has orthonormal columns and VsvdRev is orthogonal, so every column φ_i of
+    // block is a unit vector and ritz_i = φ_iᵀMφ_i is its Rayleigh quotient; Cauchy–Schwarz gives
+    // |ritz_i| ≤ σ_i, so a certified column has |ritz_i| ≤ KernelTol·normK. In a ±λ pair of a
+    // symmetric M, b = cosθ·x + sinθ·y has bᵀMb = λ(cos²θ − sin²θ) = λcos2θ, which covers
+    // [−λ,λ]: the "anything in [−λ,λ]" of the ritzValues warning. Orthonormality holds up to
+    // rounding.
     const gsMatrix<T> MB = Z * VsvdRev; // == M * result.block
     gsVector<T> ritz(p);
     for (index_t i = 0; i != p; ++i)
@@ -545,6 +607,12 @@ gsALMBranching<T>::computeKernel(const gsSparseMatrix<T> & K, bool transpose, ke
         ++dim;
     result.dim        = dim;
     result.basis       = result.block.leftCols(dim);
+    // Home-made (derived below): the gap ratio, a diagnostic only. singularValues is ascending, so
+    // 0 ≤ σ_{d−1}/σ_d ≤ 1, and for normK > 0 the ratio equals residuals[d−1]/residuals[d] because
+    // normK cancels: it does not depend on the scale of K. Column d exists only because
+    // p = MaxKernelDim+1 exceeds d whenever d ≤ MaxKernelDim (when MaxKernelDim+1 ≤ n, so that p = MaxKernelDim+1); that is the reason for
+    // the extra column. A small ratio separates the certified kernel from the first non-kernel
+    // residual; TEST(runA_d4w_double_ldlt) checks gapRatio ≤ 1e-10 at its point.
     result.gapMeasured = (dim >= 1 && dim < p);
     result.gapRatio    = (result.gapMeasured && result.singularValues[dim] > T(0))
                         ? result.singularValues[dim-1] / result.singularValues[dim] : T(0);
@@ -940,7 +1008,7 @@ gsALMBranching<T>::D3FMixed(const gsVector<T> & U, const T L,
 template <class T>
 void gsALMBranching<T>::_relationResiduals(const gsMatrix<T> & B, const gsMatrix<T> & a, const gsMatrix<T> & y,
                                            gsVector<T> & rel, gsVector<T> & relScaled, T & maxRelScaled,
-                                           T & thesisMin, T & p, T & maxNormA)
+                                           T & thesisMin, T & p)
 {
     const T b1 = B(0,0), b3 = B(0,1), b2 = B(1,1);
     const index_t k = a.cols() - 1;
@@ -973,7 +1041,6 @@ void gsALMBranching<T>::_relationResiduals(const gsMatrix<T> & B, const gsMatrix
 
     const index_t N = 3600;
     T maxAbsDet = 0;
-    maxNormA = 0;
     for (index_t m = 0; m != N; ++m)
     {
         const T theta = static_cast<T>(m) * static_cast<T>(EIGEN_PI) / static_cast<T>(N);
@@ -983,7 +1050,6 @@ void gsALMBranching<T>::_relationResiduals(const gsMatrix<T> & B, const gsMatrix
         for (index_t i = 0; i <= k; ++i)
             Ae += a.col(i) * (math::pow(c, i) * math::pow(s, k-i));
         maxAbsDet = math::max(maxAbsDet, math::abs(Be[0]*Ae[1] - Be[1]*Ae[0]));
-        maxNormA  = math::max(maxNormA, Ae.norm());
     }
     p = (normB > T(0)) ? maxAbsDet/normB : T(0);
 }
@@ -1081,9 +1147,8 @@ gsALMBranching<T>::_computeCoefficients(const gsVector<T> & U, const T L, const 
     a2(0,2) = phiL1.dot(y2v); a2(1,2) = phiL2.dot(y2v);
     result.a2 = a2;
 
-    T dummyMaxNormA2;
     _relationResiduals(B, a2, result.y2, result.rel2, result.rel2Scaled, result.maxRel2Scaled,
-                       result.thesisMin2, result.p2, dummyMaxNormA2);
+                       result.thesisMin2, result.p2);
 
     const T tau1 = phiL1.dot(t0v), tau2 = phiL2.dot(t0v);
     result.t0Abs = math::max(math::abs(tau1), math::abs(tau2));
@@ -1156,10 +1221,18 @@ gsALMBranching<T>::_computeCoefficients(const gsVector<T> & U, const T L, const 
     }
 
     // ---- Three extra back-solves on the ONE stored factorisation (7.49). --------------------
+    // Home-made (derived below): Wouters (2019) Alg. 7.6 Step 1, p. 214, solves each such system
+    // by deflated GMRES (Alg. 3.4). Here B = [[K, s*PhiLeft],[s*Phi^T, 0]] depends only on
+    // K = jac(U*,L*), PhiLeft and Phi at the point, and only the right-hand sides -z_i change, so
+    // one LU factorisation of B serves all of them. The (7.20) rotation replaces PhiLeft by
+    // PhiLeft*Q with Q orthogonal; K v + PhiLeft c = rhs is the same equation as
+    // K v + (PhiLeft*Q)(Q^T c) = rhs, so v is unchanged and the multiplier rotates to Q^T c: the
+    // stored c stays in the UNrotated frame. All three solves are at the (U*,L*) of analyse().
     // point.bordered was already factorised successfully (v0Computed), and each right-hand side
     // here is finite (the gate above) and of the matching size, so gsALMBorderedSolver::solve can
-    // only return false on a non-finite solution (its contract, .h:72-76) -- an overflow, not a
-    // factorisation failure. Drop the degree-3 block rather than fail the whole call.
+    // only return false on a non-finite solution (its contract, see the documentation of
+    // gsALMBorderedSolver::solve) -- an overflow, not a factorisation failure. Drop the degree-3
+    // block rather than fail the whole call.
     gsVector<T> v0b, v1b, v2b, c0b, c1b, c2b;
     if (!point.bordered->solve(-z0v, v0b, c0b)) { result = degree2Only; return status::Success; }
     if (!point.bordered->solve(-z1v, v1b, c1b)) { result = degree2Only; return status::Success; }
@@ -1264,13 +1337,8 @@ gsALMBranching<T>::_computeCoefficients(const gsVector<T> & U, const T L, const 
         }
     result.a3Cancellation = cancel;
 
-    T maxNormA3;
     _relationResiduals(B, a3, result.y3, result.rel3, result.rel3Scaled, result.maxRel3Scaled,
-                       result.thesisMin3, result.p3, maxNormA3);
-
-    result.d4Residual = T(4)*result.p3*result.normB;
-    result.d4ResidualScaled = (result.normB > T(0) && maxNormA3 > T(0))
-                             ? result.d4Residual/(result.normB*maxNormA3) : T(0);
+                       result.thesisMin3, result.p3);
 
     const T muStarVal = (result.normB > T(0) && result.p3 > T(0))
                       ? (result.p2*result.p2)/(result.p3*result.normB) : T(0);
@@ -1293,11 +1361,10 @@ gsALMBranching<T>::_computeCoefficients(const gsVector<T> & U, const T L, const 
         result.a3.allFinite() && result.a3FF.allFinite() && result.a3D3.allFinite() && result.a3Cancellation.allFinite() &&
         result.rel3.allFinite() && result.rel3Scaled.allFinite() &&
         math::isfinite(result.maxRel3Scaled) && math::isfinite(result.thesisMin3) && math::isfinite(result.p3) &&
-        math::isfinite(result.d4Residual) && math::isfinite(result.d4ResidualScaled) &&
         math::isfinite(result.t0Effect);
     if (!degree3Ok)
     {
-        // A finite kappa can still make a downstream degree-3 quantity (e.g. p3, d4Residual,
+        // A finite kappa can still make a downstream degree-3 quantity (e.g. p3,
         // t0Effect) overflow -- the same overflow case as the z/q gate and the kit calls above,
         // so it drops the degree-3 block instead of failing the whole call.
         result = degree2Only;

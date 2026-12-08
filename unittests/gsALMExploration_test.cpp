@@ -40,12 +40,14 @@
 #include <stdexcept>
 #include <string> // std::to_string
 #include <utility> // std::pair
+#include <vector>
 
 #include <gsStructuralAnalysis/src/gsStructuralAnalysisTools/gsStructuralAnalysisTypes.h>
-#include <gsStructuralAnalysis/src/gsALMSolvers/gsALMLoadControl.h>
-#include <gsStructuralAnalysis/src/gsALMSolvers/gsALMRiks.h>
 #include <gsStructuralAnalysis/src/gsALMSolvers/gsALMExploration.h>
 #include <gsStructuralAnalysis/src/gsALMSolvers/gsALMLandscape.h>
+#include <gsStructuralAnalysis/src/gsALMSolvers/gsALMLoadControl.h>
+#include <gsStructuralAnalysis/src/gsALMSolvers/gsALMRiks.h>
+#include <gsStructuralAnalysis/src/gsALMSolvers/gsALMExplorationAdapter.h>
 
 #include "gsALMTestProblems.h"
 
@@ -59,8 +61,7 @@ SUITE(gsALMExploration_test)   // suite name == file basename
 using namespace gsALMTest;
 
 // ---------------------------------------------------------------------------
-// Toy-problem operators: fixture P of gsALMTestProblems.h with scale s = 1,
-// which reproduces the previously inlined operators bit-exactly.
+// Toy-problem operators: fixture P of gsALMTestProblems.h with scale s = 1.
 // ---------------------------------------------------------------------------
 
 // Residual R(u,lambda) as a plain vector (used by the FD consistency test).
@@ -102,7 +103,8 @@ gsALMLandscape<real_t> runToyExploration(real_t tau, index_t maxCurves,
     solver.applyOptions();
     solver.initialize();
 
-    gsALMExploration<real_t> expl(&solver);
+    gsALMExplorationAdapter<real_t> access(&solver);
+    gsALMExploration<real_t> expl(&access);
     expl.options().setInt   ("MaxCurves",maxCurves);
     expl.options().setInt   ("MaxPointsPerCurve",40);
     expl.options().setReal  ("Length",length);
@@ -124,8 +126,7 @@ gsALMLandscape<real_t> runToyExploration(real_t tau, index_t maxCurves,
 // (SwitchLength) set independently of the parent one (Length). The C_start
 // retrace test is evaluated on child sweeps only, and its threshold is scaled by
 // sqrt(StartSteps*SwitchLength/Length) -- so a run in which the two differ is the
-// only way to see that scaling at all. (runToyExploration itself must stay
-// untouched, so this is a sibling runner.)
+// only way to see that scaling at all.
 gsALMLandscape<real_t> runToyExplorationSwitchLength(real_t tau, index_t maxCurves,
                                                      index_t branchPoints, real_t length,
                                                      real_t switchLength, bool verbose)
@@ -146,7 +147,8 @@ gsALMLandscape<real_t> runToyExplorationSwitchLength(real_t tau, index_t maxCurv
     solver.applyOptions();
     solver.initialize();
 
-    gsALMExploration<real_t> expl(&solver);
+    gsALMExplorationAdapter<real_t> access(&solver);
+    gsALMExploration<real_t> expl(&access);
     expl.options().setInt   ("MaxCurves",maxCurves);
     expl.options().setInt   ("MaxPointsPerCurve",40);
     expl.options().setReal  ("Length",length);
@@ -162,7 +164,7 @@ gsALMLandscape<real_t> runToyExplorationSwitchLength(real_t tau, index_t maxCurv
     return expl.landscape();
 }
 
-// Pretty-prints a landscape summary (used to embed evidence into the report).
+// Pretty-prints a landscape summary to gsInfo.
 void dumpLandscape(const gsALMLandscape<real_t> & ls)
 {
     gsInfo << "  landscape: nCurves=" << ls.nCurves()
@@ -187,7 +189,7 @@ void dumpLandscape(const gsALMLandscape<real_t> & ls)
 }
 
 // ---------------------------------------------------------------------------
-// TEST 1: fixture self-check -- central-FD of K against R.
+// Fixture self-check -- central-FD of K against R.
 // ---------------------------------------------------------------------------
 TEST(toy_jacobian_consistency)
 {
@@ -219,7 +221,7 @@ TEST(toy_jacobian_consistency)
 }
 
 // ---------------------------------------------------------------------------
-// TEST 2: pitchfork detection and branch switch.
+// Pitchfork detection and branch switch.
 // ---------------------------------------------------------------------------
 TEST(pitchfork_detection_and_switch)
 {
@@ -255,7 +257,7 @@ TEST(pitchfork_detection_and_switch)
 }
 
 // ---------------------------------------------------------------------------
-// TEST 3: bifurcated-branch coordinates and stability signs.
+// Bifurcated-branch coordinates and stability signs.
 // ---------------------------------------------------------------------------
 TEST(branch_coordinates_and_stability)
 {
@@ -304,10 +306,8 @@ TEST(branch_coordinates_and_stability)
 }
 
 // ---------------------------------------------------------------------------
-// TEST 4: symmetric branches (+/- mode) and MaxCurves respected, and -- second
-// half, a DISTINCT concern deliberately folded into this test rather than added
-// as a TEST of its own so that the suite count stays where the run's gate pins
-// it -- the SCALE-AWARENESS of the C_start retrace test on a fine child grid.
+// Symmetric branches (+/- mode) and MaxCurves respected, and -- a DISTINCT concern --
+// the SCALE-AWARENESS of the C_start retrace test on a fine child grid.
 // ---------------------------------------------------------------------------
 TEST(symmetric_branches_or_dedup)
 {
@@ -351,16 +351,14 @@ TEST(symmetric_branches_or_dedup)
     // --- The same fork on a 50x FINER child grid: the retrace test must be the
     // --- SAME criterion there (gsALMExploration<T>::retraceThreshold).
     //
-    // The shipped C_start
+    // The C_start
     // predicate (gsALMExploration.hpp) is evaluated at EVERY
     // accepted step from StartSteps onward and fires on either (clause A)
-    // stepsTaken == StartSteps below threshold, unconditionally -- bit-identical
-    // to what both the original and the once-revised predicate decided at that one
-    // step -- or (clause B)
+    // stepsTaken == StartSteps below threshold, unconditionally, or (clause B)
     // RetraceHits (default 2) CONSECUTIVE below-threshold evaluations later in
-    // the sweep. What this test's own calibration argument below still needs is
-    // only clause A's FIRST evaluation, at stepsTaken == StartSteps == 3, which
-    // is unchanged (see its "minimality property"): by then the
+    // the sweep. The calibration argument below needs
+    // only clause A's FIRST evaluation, at stepsTaken == StartSteps == 3
+    // (see its "minimality property"): by then the
     // emanating branch has left the primary branch by only
     //     |u2| = sqrt(2*(lambda-1)) = sqrt(2*StartSteps*SwitchLength)
     // (the closed form at the top of this file), i.e. 7.75e-2 at
@@ -370,14 +368,10 @@ TEST(symmetric_branches_or_dedup)
     // altogether; the scaled threshold, 8e-2*sqrt(3*1e-3/0.05) = 1.96e-2, keeps
     // it while still catching the fall-back sweep. This is the closed-form
     // 2-DOF analogue of the modified-Bratu regression that scaling exists for
-    // (there: a genuine locus deleted at SwitchLength <= Length/40). Whether
-    // clause B (evaluated at steps 4, 5, ... of THIS fine-grid sweep) could ALSO
-    // discard one of these two children if it dipped below 1.96e-2 again later
-    // is exactly what the new coverage-gap fixtures below measure
-    // directly instead of leaving it as a question mark here; this test's own
-    // assertions (CHECK_EQUAL(2, nFineChildren) + both signs) were re-run
-    // unchanged against the shipped predicate and still pass, so no numeric value
-    // here needed retuning.
+    // (there: a genuine locus deleted at SwitchLength <= Length/40).
+    // Clause B (evaluated at steps 4, 5, ... of this fine-grid sweep) is exercised
+    // directly by the exploration_c_start_dedup_* tests below; the assertions here
+    // (CHECK_EQUAL(2, nFineChildren) + both signs) hold under the default predicate.
     const gsALMLandscape<real_t> lsFine =
         runToyExplorationSwitchLength(/*tau*/10, maxCurves, /*branchPoints*/2,
                                       /*length*/0.05, /*switchLength*/1e-3,
@@ -411,7 +405,7 @@ TEST(symmetric_branches_or_dedup)
 }
 
 // ---------------------------------------------------------------------------
-// TEST 5: CSV writer round-trip smoke test.
+// CSV writer round-trip smoke test.
 // ---------------------------------------------------------------------------
 TEST(csv_roundtrip_smoke)
 {
@@ -429,7 +423,7 @@ TEST(csv_roundtrip_smoke)
     std::getline(file, header);
     // The "equilibrium" column carries the provenance flag of gsALMLandscape's
     // Point: 0 for a stored point that did not satisfy the residual test used to
-    // accept it. The "negatives" column (added right after "stability") is the
+    // accept it. The "negatives" column (right after "stability") is the
     // tangent inertia count; -1 means not recorded. The trailing "unresolved"
     // column is 1 only for a point flagged as a singular point that no
     // singular-point solve could resolve.
@@ -462,7 +456,7 @@ TEST(csv_roundtrip_smoke)
 #ifdef gsHDF5_ENABLED
 
 // ---------------------------------------------------------------------------
-// HDF5 round-trip coverage (Milestone M2). In THIS build gsHDF5_ENABLED is
+// HDF5 round-trip coverage. In THIS build gsHDF5_ENABLED is
 // defined (build/gsCore/gsConfigExt.h), so these three tests EXECUTE.
 // ---------------------------------------------------------------------------
 
@@ -486,7 +480,6 @@ gsALMExploration<real_t>::SolutionConstructor_t makeGeometryConstructor()
 
 // Same exploration as runToyExploration but WITH a solution constructor set, so
 // every stored point (regular and singular) carries a real deformed multipatch.
-// (runToyExploration itself must stay untouched, so this is a sibling runner.)
 gsALMLandscape<real_t> runToyExplorationWithGeometry(real_t tau, index_t maxCurves,
                                                      index_t branchPoints, real_t length)
 {
@@ -506,7 +499,8 @@ gsALMLandscape<real_t> runToyExplorationWithGeometry(real_t tau, index_t maxCurv
     solver.applyOptions();
     solver.initialize();
 
-    gsALMExploration<real_t> expl(&solver);
+    gsALMExplorationAdapter<real_t> access(&solver);
+    gsALMExploration<real_t> expl(&access);
     expl.options().setInt   ("MaxCurves",maxCurves);
     expl.options().setInt   ("MaxPointsPerCurve",40);
     expl.options().setReal  ("Length",length);
@@ -526,7 +520,7 @@ gsALMLandscape<real_t> runToyExplorationWithGeometry(real_t tau, index_t maxCurv
 }
 
 // ---------------------------------------------------------------------------
-// TEST 6: full round trip WITH real deformed geometry on every point.
+// Full round trip WITH real deformed geometry on every point.
 // ---------------------------------------------------------------------------
 TEST(hdf5_roundtrip)
 {
@@ -551,7 +545,7 @@ TEST(hdf5_roundtrip)
     real_t maxUdiff = 0.0, maxCoefDiff = 0.0;
     index_t geomPoints = 0;
     // The equilibrium and unresolved flags must survive the round trip too.
-    // Discrimination guard, see below: replaces nNotCertified.
+    // Discrimination guard, see below.
     index_t nBif = 0;
     // Discrimination guard for the negatives field: ordinary points carry a
     // recorded (>= 0) tangent inertia count, the refined singular point stores
@@ -559,7 +553,7 @@ TEST(hdf5_roundtrip)
     // Both fixtures run the real explorer on the pitchfork problem, which
     // produces both kinds of point.
     index_t nNegSentinel = 0, nNegRecorded = 0;
-    // T9: a column that is written but NEVER VARIES is indistinguishable
+    // A column that is written but NEVER VARIES is indistinguishable
     // from a column that is never written at all -- the whole point of `negatives`
     // is that it CHANGES at the inertia flip. Collect the DISTINCT recorded values.
     std::set<index_t> distinctNeg;
@@ -582,12 +576,12 @@ TEST(hdf5_roundtrip)
             CHECK_EQUAL(pa.negatives,     pb.negatives);
             CHECK_EQUAL(pa.isBifurcation, pb.isBifurcation);
             CHECK_EQUAL(pa.equilibrium,   pb.equilibrium);
-            // PLACEHOLDER, not yet discriminating: `unresolved` is false for every
+            // `unresolved` is false for every
             // point of THIS fixture (the pitchfork explorer never fails to localize
             // here), so this equality compares false to false and cannot catch a
             // dropped/never-written unresolved column on its own. Genuine coverage
             // (a hand-built landscape with unresolved==true) is
-            // hdf5_roundtrip_negatives_varies_and_unresolved_point_survives (T9)
+            // hdf5_roundtrip_negatives_varies_and_unresolved_point_survives
             // below.
             CHECK_EQUAL(pa.unresolved,    pb.unresolved);
             if (pa.isBifurcation) ++nBif;
@@ -615,10 +609,10 @@ TEST(hdf5_roundtrip)
     CHECK_EQUAL(static_cast<index_t>(ls.nPoints()), geomPoints);
 
     // Discrimination guard: `equilibrium` is uniformly true in this fixture BY DESIGN
-    // (a converged extended solve certifies the point it accepted), so it can no longer
-    // discriminate here. Retarget at a flag that DOES vary: isBifurcation is false on the
+    // (a converged extended solve certifies the point it accepted), so it cannot
+    // discriminate here. isBifurcation is false on the
     // traced points and true on the stored singular point, so the per-point comparisons
-    // above really did compare both values. The equilibrium == false case now belongs to
+    // above compare both values. The equilibrium == false case belongs to
     // the unresolved-singular path, covered by a dedicated fixture below.
     CHECK(nBif >= 1);
 
@@ -627,7 +621,7 @@ TEST(hdf5_roundtrip)
     // vacuously all-sentinel or all-recorded.
     CHECK(nNegSentinel >= 1);
     CHECK(nNegRecorded >= 1);
-    // STRENGTHENED (T9): at least two DISTINCT recorded negatives values
+    // At least two DISTINCT recorded negatives values
     // (0 before the fork, 1 after) -- a column that is written but never varies is
     // indistinguishable from one that is never written.
     CHECK(distinctNeg.size() >= 2);
@@ -659,7 +653,7 @@ TEST(hdf5_roundtrip)
 }
 
 // ---------------------------------------------------------------------------
-// TEST 7: round trip WITHOUT any geometry (hasgeom==0 path on every point).
+// Round trip WITHOUT any geometry (hasgeom==0 path on every point).
 // ---------------------------------------------------------------------------
 TEST(hdf5_roundtrip_no_geometry)
 {
@@ -679,10 +673,10 @@ TEST(hdf5_roundtrip_no_geometry)
     CHECK_EQUAL(ls.nPoints(), ls2.nPoints());
 
     real_t maxUdiff = 0.0;
-    index_t nBif = 0;   // replaces nNotCertified; see the discrimination guard below
+    index_t nBif = 0;   // see the discrimination guard below
     // Discrimination guard for the negatives field (see hdf5_roundtrip above).
     index_t nNegSentinel = 0, nNegRecorded = 0;
-    std::set<index_t> distinctNeg;   // T9: see hdf5_roundtrip above
+    std::set<index_t> distinctNeg;   // see hdf5_roundtrip above
     for (index_t c = 0; c != static_cast<index_t>(ls.nCurves()); ++c)
     {
         const gsALMLandscape<real_t>::Curve & a = ls.curve(c);
@@ -699,9 +693,8 @@ TEST(hdf5_roundtrip_no_geometry)
             CHECK_EQUAL(pa.negatives,     pb.negatives);
             CHECK_EQUAL(pa.isBifurcation, pb.isBifurcation);
             CHECK_EQUAL(pa.equilibrium,   pb.equilibrium);
-            // PLACEHOLDER, not yet discriminating: see hdf5_roundtrip above -- genuine
-            // coverage is hdf5_roundtrip_negatives_varies_and_unresolved_point_survives
-            // (T9) below.
+            // See hdf5_roundtrip above; genuine unresolved coverage is
+            // hdf5_roundtrip_negatives_varies_and_unresolved_point_survives below.
             CHECK_EQUAL(pa.unresolved,    pb.unresolved);
             if (pa.isBifurcation) ++nBif;
             if (pa.negatives < 0) ++nNegSentinel;
@@ -716,16 +709,16 @@ TEST(hdf5_roundtrip_no_geometry)
     }
 
     // Discrimination guard: `equilibrium` is uniformly true in this fixture BY DESIGN
-    // (a converged extended solve certifies the point it accepted), so it can no longer
-    // discriminate here. Retarget at a flag that DOES vary: isBifurcation is false on the
+    // (a converged extended solve certifies the point it accepted), so it cannot
+    // discriminate here. isBifurcation is false on the
     // traced points and true on the stored singular point, so the per-point comparisons
-    // above really did compare both values. The equilibrium == false case now belongs to
+    // above compare both values. The equilibrium == false case belongs to
     // the unresolved-singular path, covered by a dedicated fixture below.
     CHECK(nBif >= 1);
 
     // Discrimination guard: both a sentinel (-1) and a recorded (>= 0) negatives
     // value are genuinely reachable.
-    // STRENGTHENED (T9): at least two DISTINCT recorded negatives values.
+    // At least two DISTINCT recorded negatives values.
     CHECK(distinctNeg.size() >= 2);
     CHECK(nNegSentinel >= 1);
     CHECK(nNegRecorded >= 1);
@@ -741,12 +734,12 @@ TEST(hdf5_roundtrip_no_geometry)
 }
 
 // ---------------------------------------------------------------------------
-// TEST 8: the explorer's per-curve .h5 checkpoint is written and reloadable.
+// The explorer's per-curve .h5 checkpoint is written and reloadable.
 // ---------------------------------------------------------------------------
 TEST(hdf5_curve_checkpoint)
 {
     const std::string prefix = "gsALMExploration_test_ckpt";
-    // Same validated regime as tests 2-4 (no dedup removal after a checkpoint).
+    // Same validated regime as the pitchfork tests above (no dedup removal after a checkpoint).
     const gsALMLandscape<real_t> ls =
         runToyExploration(/*tau*/10, /*maxCurves*/4, /*branchPoints*/2,
                           /*length*/0.05, /*verbose*/false, prefix);
@@ -779,7 +772,7 @@ TEST(hdf5_curve_checkpoint)
 }
 
 // ---------------------------------------------------------------------------
-// TEST 9: the root-group schema-version marker is written on saveHDF5, and a
+// The root-group schema-version marker is written on saveHDF5, and a
 // round trip with the marker in place still reproduces the landscape.
 // ---------------------------------------------------------------------------
 TEST(hdf5_schema_version_attribute_is_written_and_roundtrip_survives)
@@ -832,7 +825,7 @@ TEST(hdf5_schema_version_attribute_is_written_and_roundtrip_survives)
         }
     }
     // Discrimination guard: a comparison loop that never executes must not pass
-    // silently (see hdf5_roundtrip's discrimination-guard history in this file).
+    // silently.
     CHECK_EQUAL(static_cast<index_t>(ls.nPoints()), comparedPoints);
 
     gsInfo << "  [hdf5_schema_version] version=" << storedVersion
@@ -844,7 +837,7 @@ TEST(hdf5_schema_version_attribute_is_written_and_roundtrip_survives)
 }
 
 // ---------------------------------------------------------------------------
-// TEST 10: a checkpoint whose schema-version attribute is absent (as an older
+// A checkpoint whose schema-version attribute is absent (as an older
 // binary would have written it) is rejected with an actionable message, and
 // the target landscape is left untouched by the rejected load.
 // ---------------------------------------------------------------------------
@@ -897,7 +890,7 @@ TEST(hdf5_legacy_file_without_schema_attribute_is_rejected)
 }
 
 // ---------------------------------------------------------------------------
-// TEST 11: a checkpoint whose schema-version attribute carries a different
+// A checkpoint whose schema-version attribute carries a different
 // value is likewise rejected, with the mismatch reported and the target
 // landscape left untouched.
 // ---------------------------------------------------------------------------
@@ -961,7 +954,7 @@ TEST(hdf5_skipped_not_enabled)
 #endif
 
 // ===========================================================================
-// Riks fold coverage (Milestone MV): closed-form limit point + backward seed.
+// Riks fold coverage: closed-form limit point + backward seed.
 //
 // == The fold model (fully closed-form, all-polynomial) ==
 // This is "Fixture F" of gsALMTestProblems.h. Residual convention identical to
@@ -977,7 +970,7 @@ TEST(hdf5_skipped_not_enabled)
 // => LIMIT point (contrast the pitchfork's V.Force = 0 => branch point). No
 // bifurcation anywhere => the explorer must create no branch jobs.
 //
-// These three tests exercise MV code paths the pitchfork tests never touch:
+// These three tests exercise code paths the pitchfork tests never touch:
 //   (1) gsALMRiks rounding a fold (gsALMLoadControl cannot);
 //   (2) limit-point classification (marked, NO jobs) + the extended
 //       singular-point solve CONVERGING AT a fold (fold tangent diag(0,1) ->
@@ -1017,8 +1010,8 @@ private:
 
 // Owns a LIVE gsALMRiks solver + explorer configured for the fold model. Unlike
 // runToyExploration (which returns the landscape by value and lets its solver
-// die), Test 2 needs the solver ALIVE after solve() to call computeSingularPoint,
-// so the fixture holds solver + explorer as members. gsALMBase copies its
+// die), riks_fold_extended_solve needs the solver ALIVE after solve() to call
+// computeSingularPoint, so the fixture holds solver + explorer as members. gsALMBase copies its
 // callbacks/Force by value (gsALMBase.h: m_residualFun/m_forcing/m_jacobian), so
 // the members' lifetimes are otherwise irrelevant to correctness. Option regime
 // mirrors runToyExploration but with gsALMRiks (which can round a fold).
@@ -1026,13 +1019,15 @@ struct RiksFoldFixture
 {
     AlmProblem               prob;
     ExtendedSeedProbe        solver;
+    gsALMExplorationAdapter<real_t> access;
     gsALMExploration<real_t> expl;
 
     RiksFoldFixture()
     :
     prob(foldProblem()),
     solver(prob.Jacobian, prob.ALResidual, prob.Force),
-    expl(&solver)
+    access(&solver),
+    expl(&access)
     {
         solver.options().setString("Solver","SimplicialLDLT");
         solver.options().setInt   ("BifurcationMethod",0);   // 0: determinant
@@ -1060,7 +1055,7 @@ struct RiksFoldFixture
 };
 
 // ---------------------------------------------------------------------------
-// TEST 9: gsALMRiks rounds the fold; limit point => single curve, no jobs.
+// gsALMRiks rounds the fold; limit point => single curve, no jobs.
 // ---------------------------------------------------------------------------
 TEST(riks_fold_rounding)
 {
@@ -1115,7 +1110,7 @@ TEST(riks_fold_rounding)
 }
 
 // ---------------------------------------------------------------------------
-// TEST 10: extended singular-point solve CONVERGES AT the fold (u*=(1,0), L*=1).
+// Extended singular-point solve CONVERGES AT the fold (u*=(1,0), L*=1).
 // Exercises the diagonal-shift ladder (fold tangent diag(0,1)).
 // ---------------------------------------------------------------------------
 TEST(riks_fold_extended_solve)
@@ -1175,7 +1170,7 @@ TEST(riks_fold_extended_solve)
 }
 
 // ---------------------------------------------------------------------------
-// TEST 11: backward seed tracing (Job.backward=true) from a mid-branch seed.
+// Backward seed tracing (Job.backward=true) from a mid-branch seed.
 // ---------------------------------------------------------------------------
 TEST(riks_backward_seed)
 {
@@ -1187,10 +1182,8 @@ TEST(riks_backward_seed)
     const gsALMLandscape<real_t> & ls = fix.expl.landscape();
     dumpLandscape(ls);
 
-    // Both arc-length directions are swept into ONE curve (no branch jobs here:
-    // limit point only). Re-scoped from "two curves, one per direction" to "one
-    // curve with two ends"; every physical assertion below is the one the
-    // two-curve form made, now located within the single curve.
+    // Both arc-length directions are swept into ONE curve with two ends (no branch
+    // jobs here: limit point only).
     CHECK_EQUAL(1u, ls.nCurves());
     if (ls.nCurves() != 1)
         return;
@@ -1244,14 +1237,14 @@ TEST(riks_backward_seed)
 // A step that did NOT return gsStatus::Success must
 // never contribute a landscape point.
 //
-// MECHANISM UNDER TEST. gsALMExploration<T>::traceCurve()'s retry predicate used
-// to fire only on NotConverged/AssemblyError, so a SolverError fell through to
-// the "Converged step: record the point" branch. What gets recorded there is the
+// MECHANISM UNDER TEST. If gsALMExploration<T>::traceCurve()'s retry predicate fired only on
+// NotConverged/AssemblyError, a SolverError would fall through to
+// the "Converged step: record the point" branch. What would be recorded there is the
 // PREVIOUS state, unmoved: m_U += m_DeltaU happens in iterationFinish() only
 // (gsALMLoadControl<T>::iterationFinish), which gsALMBase<T>::_step() reaches
 // only on convergence -- so solutionU()/solutionL() still return the seed
 // bit-exactly. traceCurve()'s progress guard rejects exactly that, but it is
-// skipped while stepsTaken == 0, so the FIRST step of a curve stored its own
+// skipped while stepsTaken == 0, so the FIRST step of a curve would store its own
 // seed as a traced point.
 //
 // This was measured on example_ModifiedBratuExploration --sptestit 7 -m 2,
@@ -1267,7 +1260,7 @@ TEST(riks_backward_seed)
 /// throw escapes before iterationFinish() commits anything.
 ///
 /// The counter hangs off setPrevious(), which gsALMExploration<T>::traceSweep
-/// calls exactly ONCE per SWEEP (its "Fix A" seeding block, next to
+/// calls exactly ONCE per SWEEP (its seeding block, next to
 /// setIndicator(0)); every other state write goes through setSolution(). Counting
 /// step() calls instead would depend on how many steps earlier sweeps take.
 ///
@@ -1323,7 +1316,7 @@ private:
 /// therefore ordered 0 = seed A forward, 1 = seed B forward, 2 = seed B backward,
 /// giving TWO curves (0 = seed A, 1 = seed B, 6 points from 2 sweeps). The
 /// injection targets sweep 1 -- the SECOND seed's first step, mirroring the driver
-/// evidence; that index is unchanged by the merge, but it now names a sweep.
+/// evidence.
 /// Sweep 0 having run first also guarantees m_jacMat is populated, so the
 /// fall-through's computeStability(false) has a matrix to work on.
 ///
@@ -1348,7 +1341,8 @@ gsALMLandscape<real_t> runFlakyExploration(index_t nFail, index_t & firedOut,
     solver.initialize();
     solver.arm(/*atSweep=*/1, nFail);
 
-    gsALMExploration<real_t> expl(&solver);
+    gsALMExplorationAdapter<real_t> access(&solver);
+    gsALMExploration<real_t> expl(&access);
     expl.options().setInt   ("MaxCurves",4);
     expl.options().setInt   ("MaxPointsPerCurve",3);
     expl.options().setReal  ("Length",length);
@@ -1368,12 +1362,12 @@ gsALMLandscape<real_t> runFlakyExploration(index_t nFail, index_t & firedOut,
 }
 
 // ---------------------------------------------------------------------------
-// TEST 12 (control): the mock ARMED WITH ZERO failures changes nothing.
+// Control: the mock ARMED WITH ZERO failures changes nothing.
 //
-// Declared before TEST 13 so that its verdict is on stdout even if the injected
-// run misbehaves. Without this control, TEST 13's pre-fix RED could equally be an
+// Declared before exploration_failed_step_is_not_recorded so that its verdict is on stdout even if the injected
+// run misbehaves. Without this control, a failure of exploration_failed_step_is_not_recorded could equally be an
 // artifact of the two-seed setup or of the subclass itself rather than of the
-// injected SolverError. It carries assertions 1-2 but NOT the halved-arc-length
+// injected SolverError. It carries its two seed checks but NOT the halved-arc-length
 // assertion, which is specific to the retry.
 // ---------------------------------------------------------------------------
 TEST(exploration_flaky_mock_is_neutral_when_not_failing)
@@ -1393,7 +1387,7 @@ TEST(exploration_flaky_mock_is_neutral_when_not_failing)
     CHECK_EQUAL(6u, ls.curve(1).points.size());   // 3 + 3, both directions
     if (ls.curve(1).points.size() != 6) return;
 
-    // The same two tolerance-free gates TEST 13 uses, in an ORDER-INDEPENDENT
+    // The same two tolerance-free gates exploration_failed_step_is_not_recorded uses, in an ORDER-INDEPENDENT
     // form: an unmocked step never records the seed, so NO point of the merged
     // curve may equal it. Written over all points so that the gate cannot be
     // defeated by a change of point ordering.
@@ -1413,15 +1407,15 @@ TEST(exploration_flaky_mock_is_neutral_when_not_failing)
 }
 
 // ---------------------------------------------------------------------------
-// TEST 13: a SolverError on a curve's FIRST step must not be recorded.
+// A SolverError on a curve's FIRST step must not be recorded.
 //
-// Assertions 1 and 2 are the gates and are deliberately TOLERANCE-FREE: before
-// the fix the stored point is the seed BIT-EXACTLY, because nothing committed.
+// The two seed checks are the gates and are deliberately TOLERANCE-FREE: a
+// recorded failed step stores the seed BIT-EXACTLY, because nothing committed.
 //
-// The row-count assertion from the task spec is deliberately absent: with
+// There is deliberately no row-count assertion: with
 // MaxPointsPerCurve = 3 every curve is capped, so the phantom row DISPLACES a
-// real row rather than adding one -- ls.nPoints() is 9 both before and after the
-// fix and would pin nothing. Row COUNT is only a usable signal on the driver,
+// real row rather than adding one -- ls.nPoints() is 9 with or without the
+// phantom row and would pin nothing. Row COUNT is only a usable signal on the driver,
 // where a curve that stores nothing is dropped entirely by traceCurve's
 // closing "points.empty() => removeLastCurve()" branch.
 // ---------------------------------------------------------------------------
@@ -1442,7 +1436,7 @@ TEST(exploration_failed_step_is_not_recorded)
     CHECK_EQUAL(6u, ls.curve(1).points.size());
     if (ls.curve(1).points.size() != 6) return;
 
-    // GATE 1/2, ORDER-INDEPENDENT: the phantom row the defect produces is the
+    // ORDER-INDEPENDENT: the phantom row a recorded failed step produces is the
     // seed BIT-EXACTLY, so no point of the merged curve may equal the seed --
     // wherever the two-sweep assembly happens to put it.
     for (size_t p = 0; p != ls.curve(1).points.size(); ++p)
@@ -1463,17 +1457,19 @@ TEST(exploration_failed_step_is_not_recorded)
 }
 
 // ===========================================================================
-// T4 -- localize-BEFORE-classify: the bisected crossing lands on the
+// Localize BEFORE classify: the bisected crossing lands on the
 // analytic fork, not on the coarse accepted-point grid.
+// (classifying at the raw pre-crossing accepted point, 0.2 from lambda* = 1, is the failure
+// this guards against).
 // ===========================================================================
 
 /// Reaches the protected _localizeCrossing() (gsALMExploration.h) the way C++
-/// intends, by deriving. Nothing under src/ is modified.
+/// intends, by deriving.
 class ExplorationLocalizeProbe : public gsALMExploration<real_t>
 {
     typedef gsALMExploration<real_t> Base;
 public:
-    explicit ExplorationLocalizeProbe(gsALMBase<real_t> * solver) : Base(solver) {}
+    explicit ExplorationLocalizeProbe(gsALMExplorationSolver<real_t> * solver) : Base(solver) {}
 
     bool localizeCrossing(const gsVector<real_t> & Uold, real_t Lold, index_t negOld,
                           const gsVector<real_t> & Ucur, real_t Lcur, index_t negCur,
@@ -1505,7 +1501,8 @@ TEST(localized_crossing_lands_on_the_analytic_fork)
     solver.applyOptions();
     solver.initialize();
 
-    ExplorationLocalizeProbe expl(&solver);
+    gsALMExplorationAdapter<real_t> access(&solver);
+    ExplorationLocalizeProbe expl(&access);
     expl.options().setReal("Length",0.4);   // read back below, not hard-coded in the assertion
     // BisecMax/BisecLengthFloor left at their defaults (defaultOptions()).
 
@@ -1531,17 +1528,15 @@ TEST(localized_crossing_lands_on_the_analytic_fork)
     const real_t  length   = expl.options().getReal("Length");
     const index_t bisecMax = expl.options().getInt("BisecMax");
     const real_t  errLoc   = math::abs(Lloc - 1.0);
-    gsInfo<<"  [T4] localized: Lloc="<<Lloc<<"  Uloc=("<<Uloc[0]<<","<<Uloc[1]
+    gsInfo<<"  localized: Lloc="<<Lloc<<"  Uloc=("<<Uloc[0]<<","<<Uloc[1]
           <<")  bracket="<<bracket<<"  |Lloc-1|="<<errLoc
           <<"  |Lloc-1|/bracket="<<errLoc/bracket
           <<"  (Length="<<length<<", BisecMax="<<bisecMax<<")\n";
 
-    // ACCURACY BOUND, REBASED. The retired form was
-    // `|Lloc-1| <= Length/2^BisecMax + 1e-8` = 3.90635e-4 against a measured
-    // 3.90625e-4: it passed on the 1e-8 slack ALONE, and it does not follow from
-    // the algorithm -- the ladder spends 1 FAILED probe at the singular midpoint
-    // and a failed probe does not halve the bracket, so the true bracket is ~3x
-    // that bound (gsALMReferenceAdoption/HANDOVER-2026-08-17.md section 5).
+    // Accuracy bound. The dyadic bound |Lloc-1| <= Length/2^BisecMax does not follow from the
+    // algorithm: the ladder spends 1 FAILED probe at the singular midpoint and a failed probe
+    // does not halve the bracket, so the true bracket is ~3x that bound (the measured error
+    // 3.90625e-4 equals Length/2^BisecMax, so that bound held only through a 1e-8 slack).
     //
     // What the algorithm DOES guarantee (_localizeCrossing): Lloc is the lambda of
     // the LOW (pre-crossing) bracket endpoint, bracket = |shi-slo|, and the loop
@@ -1550,20 +1545,17 @@ TEST(localized_crossing_lands_on_the_analytic_fork)
     // increment), so lambda* = 1 must satisfy Lloc <= 1 <= Lloc + bracket. Same
     // reasoning as the sibling test's Arm B consistency check.
     //
-    // The new headline bound is deliberately ~3x LOOSER than the retired one: the
-    // retired number asserted something the algorithm never promised. Discriminating
-    // power is recovered by the ONE-SIDED check, whose sensitivity (3.9e-4 upward)
-    // is the same order as the retired bound -- now DERIVED, not coincidental.
+    // The bound below is therefore ~3x looser than the dyadic one; discriminating power comes
+    // from the ONE-SIDED check, whose sensitivity (3.9e-4 upward) is of the dyadic order.
     //
     // No slack term is added anywhere below, on purpose: the measured margins are
-    // 3.9e-4 / 7.8e-4 / ~341x, i.e. ~1e12 ULP of double, so a slack could only
-    // reintroduce the exact defect being removed here.
+    // 3.9e-4 / 7.8e-4 / ~341x, i.e. ~1e12 ULP of double, so a slack could only hide a
+    // wrong bound.
     //
-    // Note the ORDERING w.r.t. Arm A below: Arm A pins `bracket` itself against a
-    // mechanism prediction that does contain 2^BisecMax. That is its job and it is
-    // untouched. Because the accuracy bound now READS the reported bracket, a change
-    // in the failed-probe count moves Arm A's mechanism pin only -- it can no longer
-    // silently flip this accuracy bound into a false FAIL.
+    // Arm A below pins `bracket` itself against a mechanism prediction that contains
+    // 2^BisecMax. The accuracy bound reads the reported bracket, so a change in the
+    // failed-probe count moves Arm A's pin only and cannot flip this bound into a
+    // false FAIL.
     CHECK(bracket > 0.0);                       // out-parameter observability: `bracket` is
                                                 // initialised 0.0 above, so this proves the callee
                                                 // wrote it (cf. the mis-arm concern earlier in this
@@ -1574,16 +1566,11 @@ TEST(localized_crossing_lands_on_the_analytic_fork)
                                                 // fails exactly when the localization did nothing.
     CHECK(Lloc <= 1.0);                         // low endpoint is on the PRE-crossing side
     CHECK(1.0 <= Lloc + bracket);               // ... and the crossing is inside the bracket
-    CHECK(errLoc <= bracket);                   // the plan's mandated headline form; IMPLIED by the
-                                                // two containment checks above, kept because it is
-                                                // the line that replaces the retired `tolBound`
-                                                // failure.
+    CHECK(errLoc <= bracket);                   // the headline accuracy form; IMPLIED by the
+                                                // two containment checks above.
 
-    // Non-vacuity control, asserted in the SAME test (this file's own pattern, cf.
-    // the "asserted in the SAME test so it cannot be vacuous" contrast below): the
-    // SAME predicate REJECTS a localization displaced by two bracket widths. This is
-    // a mutation control, NOT the falsification evidence -- that comes from a
-    // temporary perturbation run, quoted in the task report.
+    // Non-vacuity control, asserted in the SAME test: the SAME predicate REJECTS a
+    // localization displaced by two bracket widths.
     const real_t LlocBad = Lloc - 2.0*bracket;
     CHECK(!(LlocBad <= 1.0 && 1.0 <= LlocBad + bracket));
 
@@ -1592,8 +1579,8 @@ TEST(localized_crossing_lands_on_the_analytic_fork)
     // Verbose, so the reason is inferred from `bracket` and the options.
     //
     // NOT the naive dyadic guess |dLb|/2^BisecMax (MEASURED
-    // ratio against that guess is 3, not 1). Mechanism, confirmed with a temporary
-    // Verbose=true scratch run (reverted; see the report): sprobe is initialised to
+    // ratio against that guess is 3, not 1). Mechanism, confirmed with a
+    // Verbose=true run: sprobe is initialised to
     // (slo+shi)/2 = dLb/2 = 0.2 BEFORE the loop, i.e. the FIRST probe lands exactly
     // at lambda = Lold+0.2 = 1 = lambda*, where K* = diag(1,0) is SINGULAR -- the
     // corrector cannot converge there. That probe fails, taking
@@ -1610,7 +1597,7 @@ TEST(localized_crossing_lands_on_the_analytic_fork)
     // the kind of regression an EQUALITY (not a <= bound) is meant to catch.
     const real_t floorA      = expl.options().getReal("BisecLengthFloor") * math::abs(dLb0);
     const real_t capBracketA = 3.0 * math::abs(dLb) / math::pow(2.0,(double)bisecMax);
-    gsInfo<<"  [T4] bracket="<<bracket<<"  cap=3*|dLb|/2^BisecMax="<<capBracketA
+    gsInfo<<"  bracket="<<bracket<<"  cap=3*|dLb|/2^BisecMax="<<capBracketA
           <<"  ratio="<<bracket/capBracketA<<"  floor="<<floorA<<"\n";
     CHECK_CLOSE(capBracketA, bracket, 1e-9*capBracketA);   // stopped on BisecMax: one failed probe at the singular midpoint narrows 0.4 to 0.3, then every remaining probe is a clean midpoint halving of that 0.3
     CHECK(bracket > floorA);                               // the FLOOR branch did not stop it
@@ -1620,7 +1607,7 @@ TEST(localized_crossing_lands_on_the_analytic_fork)
     // improvement of several orders of magnitude.
     CHECK(math::abs(Lold - 1.0) > 0.1);
     const real_t ratio = math::abs(Lold - 1.0) / math::max(math::abs(Lloc - 1.0),(real_t)1e-300);
-    gsInfo<<"  [T4] |Lold-L*| / |Lloc-L*| = "<<ratio<<" (expect large)\n";
+    gsInfo<<"  |Lold-L*| / |Lloc-L*| = "<<ratio<<" (expect large)\n";
 
     // --- supporting black-box half: the full explorer, default SingularPointTestTol
     const gsALMLandscape<real_t> ls =
@@ -1636,8 +1623,8 @@ TEST(localized_crossing_lands_on_the_analytic_fork)
         CHECK_CLOSE(1.0, bp.U[0], 1e-5);
     }
 
-    // Diagnostic only (SingularPointTestIt was raised 5->20, which changes
-    // this number by orders of magnitude -- printed, never gated).
+    // Diagnostic only (this number moves by orders of magnitude with
+    // SingularPointTestIt -- printed, never gated).
     gsALMLoadControl<real_t> diag(prob.Jacobian, prob.ALResidual, prob.Force);
     diag.options().setString("Solver","SimplicialLDLT");
     diag.options().setInt   ("BifurcationMethod",0);
@@ -1648,12 +1635,13 @@ TEST(localized_crossing_lands_on_the_analytic_fork)
     diag.isBifurcation(true);
     const real_t diagCosine = math::abs(diag.solutionV().normalized().dot(prob.Force))
                              / prob.Force.norm();
-    gsInfo<<"  [T4] raw pre-crossing (lambda=0.8) mode-force cosine = "
+    gsInfo<<"  raw pre-crossing (lambda=0.8) mode-force cosine = "
           <<diagCosine<<" (diagnostic only)\n";
 }
 
 // Same fixture/options as runToyExploration (tau=10, maxCurves=4,
-// branchPoints=2, length=0.4 -- the exact configuration T4's black-box half
+// branchPoints=2, length=0.4 -- the exact configuration the black-box half of
+// localized_crossing_lands_on_the_analytic_fork
 // uses, and which MEASUREMENT shows brackets the inertia flip
 // deterministically on lambda in [0.8,1.2], one failed probe landing at
 // exactly lambda=1), but additionally exposes BisecMax and LocalizeRetries so
@@ -1679,7 +1667,8 @@ gsALMLandscape<real_t> runToyExplorationLocalizeRetries(index_t bisecMax,
     solver.applyOptions();
     solver.initialize();
 
-    gsALMExploration<real_t> expl(&solver);
+    gsALMExplorationAdapter<real_t> access(&solver);
+    gsALMExploration<real_t> expl(&access);
     expl.options().setInt   ("MaxCurves",4);
     expl.options().setInt   ("MaxPointsPerCurve",40);
     expl.options().setReal  ("Length",0.4);
@@ -1698,19 +1687,19 @@ gsALMLandscape<real_t> runToyExplorationLocalizeRetries(index_t bisecMax,
 }
 
 // ===========================================================================
-// T4b -- LocalizeRetries: a FAILED localization must not lose the branch
+// LocalizeRetries: a FAILED localization must not lose the branch
 // permanently. Black-box, driven through gsALMExploration::solve() (no
 // ExplorationLocalizeProbe shim: reaching _localizeCrossing() directly
-// exercises none of the retry loop added in traceSweep(), and passes
-// byte-identically whether or not the retry exists). BisecMax=1 forces the SAME first-attempt failure T4
+// exercises none of the retry loop in traceSweep(), so it would pass with or
+// without the retry). BisecMax=1 forces the SAME first-attempt failure that
+// localized_crossing_lands_on_the_analytic_fork
 // measures at its own default BisecMax (one probe at the exactly-singular
 // midpoint lambda=1, refined stays false); LocalizeRetries then decides
 // whether that failure is permanent.
 // ===========================================================================
 TEST(localization_failure_is_recovered_by_the_retry)
 {
-    // Arm A -- LocalizeRetries=0 (retry disabled, reproducing pre-retry
-    // behaviour bit-for-bit per gsALMExploration.h's own doxygen promise).
+    // Arm A -- LocalizeRetries=0 (retry disabled).
     // The crossing on curve 0 is left unresolved and no branch is followed
     // from it: this is the "branch lost" observation.
     const gsALMLandscape<real_t> lsA =
@@ -1723,7 +1712,7 @@ TEST(localization_failure_is_recovered_by_the_retry)
         // fixture the pitchfork inertia flips exactly once (K=diag(1,1-lambda)
         // never re-crosses), so the front entry is unambiguously this crossing.
         const gsALMLandscape<real_t>::Point & bpA = lsA.curve(0).points[bifsA.front()];
-        gsInfo<<"  [T4b] LocalizeRetries=0: unresolved="<<bpA.unresolved
+        gsInfo<<"  LocalizeRetries=0: unresolved="<<bpA.unresolved
               <<"  equilibrium="<<bpA.equilibrium
               <<"  bracket=["<<bpA.bracketLo<<","<<bpA.bracketHi<<"]"
               <<"  probes="<<bpA.bracketProbes<<"\n";
@@ -1746,9 +1735,9 @@ TEST(localization_failure_is_recovered_by_the_retry)
     if (!bifsB.empty())
     {
         const gsALMLandscape<real_t>::Point & bpB = lsB.curve(0).points[bifsB.front()];
-        gsInfo<<"  [T4b] LocalizeRetries=1: unresolved="<<bpB.unresolved
+        gsInfo<<"  LocalizeRetries=1: unresolved="<<bpB.unresolved
               <<"  L="<<bpB.L<<"\n";
-        CHECK(!bpB.unresolved);   // recovered: no longer the honest-failure marking
+        CHECK(!bpB.unresolved);   // recovered: not marked unresolved
     }
 
     // Supporting assertion, not over-pinned to an exact curve count: recovering
@@ -1784,7 +1773,8 @@ gsALMLandscape<real_t> runToyExplorationLocalizeFloor(index_t bisecMax,
     solver.applyOptions();
     solver.initialize();
 
-    gsALMExploration<real_t> expl(&solver);
+    gsALMExplorationAdapter<real_t> access(&solver);
+    gsALMExploration<real_t> expl(&access);
     expl.options().setInt   ("MaxCurves",4);
     expl.options().setInt   ("MaxPointsPerCurve",40);
     expl.options().setReal  ("Length",0.4);
@@ -1804,13 +1794,14 @@ gsALMLandscape<real_t> runToyExplorationLocalizeFloor(index_t bisecMax,
 }
 
 // ===========================================================================
-// T4c -- LocalizeRetries: the SECOND retry must be observable at runtime.
+// LocalizeRetries: the SECOND retry must be observable at runtime.
 // The escalation compounds across attempts (attempt N runs at the running
 // pair doubled/halved once per attempt, from a base read once before the
 // loop), so retry 2 runs at a floor halved twice. A flat per-attempt reset
 // would halve only once, making retries 1 and 2 indistinguishable -- which
-// is why this test is the only one that can see the second retry. [T4b]
-// above only exercises LocalizeRetries 0 and 1, for which compounding vs. a
+// is why this test is the only one that can see the second retry.
+// localization_failure_is_recovered_by_the_retry
+// only exercises LocalizeRetries 0 and 1, for which compounding vs. a
 // flat per-attempt reset are provably identical (a single halving either
 // way). Here BisecLengthFloor is tuned so EVERY attempt fails to localize
 // (the fixture never recovers the branch), which keeps bracketProbes -- the
@@ -1855,9 +1846,9 @@ TEST(second_localization_retry_buys_a_measurably_different_probe_budget)
     const gsALMLandscape<real_t>::Point & bp1 = ls1.curve(0).points[bifs1.front()];
     const gsALMLandscape<real_t>::Point & bp2 = ls2.curve(0).points[bifs2.front()];
 
-    // Guards 1-3, checked on EVERY arm before the discriminator: without
+    // Preconditions, checked on EVERY arm before the discriminator: without
     // these, a mistuned floor that lets localization SUCCEED would also make
-    // CHECK 5 below RED, but by the opposite (and indistinguishable) failure
+    // the discriminator below RED, but by the opposite (and indistinguishable) failure
     // mode -- bracketProbes reverting to the -1 "not recorded" sentinel
     // rather than the compounding regressing.
     CHECK(bp0.unresolved);
@@ -1873,14 +1864,14 @@ TEST(second_localization_retry_buys_a_measurably_different_probe_budget)
     CHECK_CLOSE(0.8, bp2.bracketLo, 1e-6);
     CHECK_CLOSE(1.2, bp2.bracketHi, 1e-6);
 
-    gsInfo<<"  [T4c] BisecLengthFloor="<<floorFrac<<" probes(retries=0,1,2) = "
+    gsInfo<<"  BisecLengthFloor="<<floorFrac<<" probes(retries=0,1,2) = "
           <<bp0.bracketProbes<<", "<<bp1.bracketProbes<<", "<<bp2.bracketProbes<<"\n";
 
-    // Guard 4: one retry buys nothing at this floor -- the "0 and 1
+    // One retry buys nothing at this floor -- the "0 and 1
     // unchanged" half of the claim, identical whether or not the escalation
     // compounds.
     CHECK_EQUAL(bp0.bracketProbes, bp1.bracketProbes);
-    // CHECK 5, the discriminator this test exists for: the SECOND retry must
+    // The discriminator this test exists for: the SECOND retry must
     // spend strictly more probes than the first; it does so only if the
     // halving compounds. A flat per-attempt reset (a single 2x/0.5x step
     // applied to the caller's values on every attempt, instead of to the
@@ -1889,7 +1880,7 @@ TEST(second_localization_retry_buys_a_measurably_different_probe_budget)
 }
 
 // ===========================================================================
-// T5 -- a flip suppressed by the branch-curve guard on a BRANCH
+// A flip suppressed by the branch-curve guard on a BRANCH
 // curve is DEFERRED, not absorbed: it fires at the first unsuppressed step.
 // ===========================================================================
 // Fixture PF (subcritical pitchfork with a fold on the emanating branch): the
@@ -1897,19 +1888,21 @@ TEST(second_localization_retry_buys_a_measurably_different_probe_budget)
 // at a fold (negatives=0 for t>1/2). The child curve's accepted point 1 only
 // initialises negPrevAccepted; accepted point 2 is the only step at which the
 // flip can be suppressed (stepsTaken<=2 on a branch curve); a PERSISTING
-// change must then fire at accepted point 3 -- pre-fix it is
-// absorbed and the fold on the emanating branch is never marked.
+// change must then fire at accepted point 3; if it were absorbed instead, the
+// fold on the emanating branch would never be marked.
 struct RiksSubPitchforkFixture
 {
     AlmProblem               prob;
     gsALMRiks<real_t>        solver;
+    gsALMExplorationAdapter<real_t> access;
     gsALMExploration<real_t> expl;
 
     RiksSubPitchforkFixture(real_t switchLength, real_t branchEscape)
     :
     prob(subPitchforkProblem()),
     solver(prob.Jacobian, prob.ALResidual, prob.Force),
-    expl(&solver)
+    access(&solver),
+    expl(&access)
     {
         solver.options().setString("Solver","SimplicialLDLT");
         solver.options().setInt   ("BifurcationMethod",0);
@@ -1999,7 +1992,7 @@ TEST(deferred_inertia_flip_fires_at_step_three)
         fix.expl.solve(U0, 0.0);
         const gsALMLandscape<real_t> & ls = fix.expl.landscape();
 
-        gsInfo<<"  [T5] BranchEscape="<<escapeCandidates[e]
+        gsInfo<<"  BranchEscape="<<escapeCandidates[e]
               <<"  SwitchLength="<<lengthCandidates[l]<<": "<<ls.nCurves()<<" curve(s)\n";
         for (index_t c = 0; c != static_cast<index_t>(ls.nCurves()); ++c)
         {
@@ -2027,14 +2020,14 @@ TEST(deferred_inertia_flip_fires_at_step_three)
         }
     }
 
-    gsInfo<<"  [T5] arrangement [-1,+1,+1] found = "<<(found?"yes":"no")
+    gsInfo<<"  arrangement [-1,+1,+1] found = "<<(found?"yes":"no")
           <<(found?("  at BranchEscape="+std::to_string(usedEscape)
                     +", SwitchLength="+std::to_string(usedLength)
                     +", child curve "+std::to_string(foundChild)):"")<<"\n";
 
     if (!found)
     {
-        gsInfo<<"  [T5] BLOCKED: no (BranchEscape,SwitchLength) cell of the 3x3 grid "
+        gsInfo<<"  BLOCKED: no (BranchEscape,SwitchLength) cell of the 3x3 grid "
                 "produced a leg with the required [-1,+1,+1] stability arrangement -- "
                 "see the per-cell dump above.\n";
         CHECK(found);   // fails loudly rather than passing vacuously
@@ -2049,7 +2042,7 @@ TEST(deferred_inertia_flip_fires_at_step_three)
 
     // Precondition, asserted explicitly on the LEG (not on raw index 0..2 of the
     // merged curve, which is a FAR END -- see findDeferredFlipLeg): a future
-    // change that moves the fold elsewhere must make T5 fail loudly, not pass
+    // change that moves the fold elsewhere must make this test fail loudly, not pass
     // vacuously.
     CHECK_EQUAL(-1, cv.points[i0].stability);
     CHECK_EQUAL(+1, cv.points[i1].stability);
@@ -2057,8 +2050,8 @@ TEST(deferred_inertia_flip_fires_at_step_three)
 
     // The pin: the deferred flip fires (this leg's accepted point 3, i.e. i2),
     // i.e. the fold on the emanating branch IS marked SOMEWHERE past i2 on this
-    // leg. Pre-fix it is absorbed in traceSweep()'s step-fail retry block and
-    // this list is empty.
+    // leg. If traceSweep()'s step-fail retry block absorbed the flip,
+    // this list would be empty.
     const std::vector<index_t> bifs = foundLs->bifurcationIndices(foundChild);
     CHECK(!bifs.empty());
 
@@ -2072,7 +2065,7 @@ TEST(deferred_inertia_flip_fires_at_step_three)
         const bool sameSide = (dir > 0) ? (bi >= i2) : (bi <= i2);
         if (!sameSide) continue;
         const gsALMLandscape<real_t>::Point & pt = cv.points[bi];
-        gsInfo<<"  [T5] marked point (index "<<bi<<"): L="<<pt.L<<"  U=("<<pt.U[0]<<","<<pt.U[1]
+        gsInfo<<"  marked point (index "<<bi<<"): L="<<pt.L<<"  U=("<<pt.U[0]<<","<<pt.U[1]
               <<")  stability="<<pt.stability<<"\n";
         if (math::abs(pt.U[1]) > 0.70710678 && pt.stability == +1)
             markOnLeg = true;
@@ -2083,7 +2076,7 @@ TEST(deferred_inertia_flip_fires_at_step_three)
 }
 
 // ===========================================================================
-// T8 -- StepGrowth: off reproduces today's step sequence exactly;
+// StepGrowth: off reproduces the default step sequence exactly;
 // on, a halved step recovers by doubling and never exceeds the ceiling, on
 // BOTH a forward and a BACKWARD sweep (dLb < 0 there -- the trap: a clamp
 // written without math::abs passes forward and fails backward).
@@ -2092,7 +2085,7 @@ TEST(deferred_inertia_flip_fires_at_step_three)
 /// Combines FlakyLoadControl's sweep-counting fault injection (one FORCED
 /// SolverError at the FIRST step() attempt of EVERY sweep, both forward and
 /// backward -- see FlakyLoadControl above for the setPrevious()-per-sweep
-/// idiom) with a getLength() LOG taken on every step() call, so T8 can inspect
+/// idiom) with a getLength() LOG taken on every step() call, so the test can inspect
 /// the StepGrowth arc-length trajectory the explorer itself drove. traceSweep()
 /// is not virtual and cannot be probed directly; this is the same technique
 /// other tests use to observe it indirectly through the solver.
@@ -2129,7 +2122,7 @@ private:
 
 TEST(step_growth_clamps_and_respects_sweep_direction)
 {
-    // --- (1) StepGrowth=false (default) reproduces today's step sequence -----
+    // --- (1) StepGrowth=false (default) reproduces the default step sequence -
     // exactly: the default (untouched option) and an explicit false must give
     // BIT-IDENTICAL landscapes on the same fixture.
     {
@@ -2152,7 +2145,8 @@ TEST(step_growth_clamps_and_respects_sweep_direction)
         solver.applyOptions();
         solver.initialize();
 
-        gsALMExploration<real_t> expl(&solver);
+        gsALMExplorationAdapter<real_t> access(&solver);
+        gsALMExploration<real_t> expl(&access);
         expl.options().setInt   ("MaxCurves",4);
         expl.options().setInt   ("MaxPointsPerCurve",40);
         expl.options().setReal  ("Length",0.05);
@@ -2180,7 +2174,7 @@ TEST(step_growth_clamps_and_respects_sweep_direction)
                 CHECK((a.points[p].U - b.points[p].U).norm() == 0.0);
             }
         }
-        gsInfo<<"  [T8/1] StepGrowth default vs explicit false: "<<lsDefault.nCurves()
+        gsInfo<<"  StepGrowth default vs explicit false: "<<lsDefault.nCurves()
               <<" curves, "<<lsDefault.nPoints()<<" points, bit-identical\n";
     }
 
@@ -2198,7 +2192,8 @@ TEST(step_growth_clamps_and_respects_sweep_direction)
         solver.applyOptions();
         solver.initialize();
 
-        gsALMExploration<real_t> expl(&solver);
+        gsALMExplorationAdapter<real_t> access(&solver);
+        gsALMExploration<real_t> expl(&access);
         expl.options().setInt   ("MaxCurves",1);
         expl.options().setInt   ("MaxPointsPerCurve",8);
         expl.options().setReal  ("Length",0.05);
@@ -2212,7 +2207,7 @@ TEST(step_growth_clamps_and_respects_sweep_direction)
         expl.solve(U0, 0.5);
 
         const std::vector<real_t> & L = solver.lengths();
-        gsInfo<<"  [T8/2] StepGrowth=true length log ("<<L.size()<<" step() calls):";
+        gsInfo<<"  StepGrowth=true length log ("<<L.size()<<" step() calls):";
         for (size_t i = 0; i != L.size(); ++i) gsInfo<<" "<<L[i];
         gsInfo<<"\n";
 
@@ -2238,7 +2233,7 @@ TEST(step_growth_clamps_and_respects_sweep_direction)
                 else            haveGrowthBackward = true;
             }
         }
-        gsInfo<<"  [T8/2] haveNegative="<<haveNegative<<"  haveGrowthForward="<<haveGrowthForward
+        gsInfo<<"  haveNegative="<<haveNegative<<"  haveGrowthForward="<<haveGrowthForward
               <<"  haveGrowthBackward="<<haveGrowthBackward<<"\n";
         CHECK(haveNegative);          // the backward sweep really ran (dLb < 0 reachable)
         CHECK(haveGrowthForward);     // recovery-by-doubling on the forward sweep
@@ -2247,11 +2242,11 @@ TEST(step_growth_clamps_and_respects_sweep_direction)
 }
 
 // ===========================================================================
-// T9 -- the
-// HDF5 round trip must be able to FAIL on the fields that matter: `negatives`
-// must vary (>= 2 distinct recorded values -- see the strengthened
-// hdf5_roundtrip / hdf5_roundtrip_no_geometry above), and `unresolved` must be
-// exercised by at least one TRUE point, not just always-false.
+// The HDF5 round trip must be able to FAIL on the fields that matter: `negatives`
+// must vary (>= 2 distinct recorded values, as also asserted by hdf5_roundtrip /
+// hdf5_roundtrip_no_geometry above), and `unresolved` must be exercised by at least one
+// TRUE point: comparing a constant column or an always-false column passes even when the
+// column is dropped.
 // ===========================================================================
 #ifdef gsHDF5_ENABLED
 TEST(hdf5_roundtrip_negatives_varies_and_unresolved_point_survives)
@@ -2314,7 +2309,7 @@ TEST(hdf5_roundtrip_negatives_varies_and_unresolved_point_survives)
     CHECK(distinctNeg2.size() >= 2);
     CHECK(nUnresolved2 >= 1);
 
-    gsInfo<<"  [T9] hand-built landscape round trip: distinct negatives = "
+    gsInfo<<"  hand-built landscape round trip: distinct negatives = "
           <<distinctNeg2.size()<<"  unresolved points = "<<nUnresolved2<<"\n";
 
     std::remove(f.c_str());
@@ -2322,13 +2317,13 @@ TEST(hdf5_roundtrip_negatives_varies_and_unresolved_point_survives)
 #endif // gsHDF5_ENABLED
 
 // ===========================================================================
-// New -- Gap 2: the termination reason `_localizeCrossing` stops on
+// The termination reason `_localizeCrossing` stops on
 // is not exposed by its API, so this test moves each
 // stop condition in turn and shows `bracket` follows it. Two arms; each sets
 // BOTH BisecMax and BisecLengthFloor explicitly so neither inherits a value
 // left behind by the other.
 //
-// KNOWN LIMITATION (C4): the string "BisecLengthFloor" is reachable
+// KNOWN LIMITATION: the string "BisecLengthFloor" is reachable
 // from two sites in _localizeCrossing -- the loop-head test (bracket at/below
 // the floor, bracket <= floor) and the probe-retreat collapse (slo/shi never
 // moved). Bracket-based inference cannot separate those two internally. It CAN
@@ -2339,7 +2334,7 @@ TEST(hdf5_roundtrip_negatives_varies_and_unresolved_point_survives)
 TEST(localize_crossing_bracket_termination_reason_is_pinned)
 {
     // Fixture P, gsALMLoadControl, same geometry as
-    // localized_crossing_lands_on_the_analytic_fork above (C6): Uold=(0.8,0),
+    // localized_crossing_lands_on_the_analytic_fork above: Uold=(0.8,0),
     // Lold=0.8, Ucur=(1.2,0), Lcur=1.2, crossing at lambda*=1, dLb=dLb0=0.4.
     // UnitTest++ expands each TEST(...) into its own class, so nothing declared
     // in the sibling TEST above is visible here -- every local is redeclared.
@@ -2369,7 +2364,7 @@ TEST(localize_crossing_bracket_termination_reason_is_pinned)
     // stop by one level). _localizeCrossing()'s loop-head floor test
     // (`if (math::abs(shi - slo) <= floor) { reason = "BisecLengthFloor"; break; }`) first
     // fires after 7 probe attempts (1 failed + 6 converged), MEASURED via a
-    // temporary Verbose=true scratch run (reverted; see the report):
+    // Verbose=true run:
     // "7 probe(s), stopped on BisecLengthFloor, bracket width = 0.009375".
     {
         gsALMLoadControl<real_t> solverB(prob.Jacobian, prob.ALResidual, prob.Force);
@@ -2385,12 +2380,13 @@ TEST(localize_crossing_bracket_termination_reason_is_pinned)
         solverB.applyOptions();
         solverB.initialize();
 
-        ExplorationLocalizeProbe explB(&solverB);
+        gsALMExplorationAdapter<real_t> accessB(&solverB);
+        ExplorationLocalizeProbe explB(&accessB);
         explB.options().setReal("Length",0.4);
         explB.options().setInt ("BisecMax",10);              // explicit, not inherited
         explB.options().setReal("BisecLengthFloor",0.03515625); // explicit, not inherited
 
-        // Seeding (C5), repeated verbatim before every call.
+        // Seeding, repeated verbatim before every call.
         solverB.setSolution(Uold0,Lold0);
         solverB.setPrevious(Uold0,Lold0);
         solverB.setIndicator(0);
@@ -2400,7 +2396,7 @@ TEST(localize_crossing_bracket_termination_reason_is_pinned)
         const bool localizedB = explB.localizeCrossing(Uold0,Lold0,negOld, Ucur0,Lcur0,negCur,
                                                         dLb,dLb0, /*cid*/1, UlocB,LlocB,bracketB);
         const real_t floorB = explB.options().getReal("BisecLengthFloor") * math::abs(dLb0);
-        gsInfo<<"  [T4b/ArmB] localized="<<localizedB<<"  LlocB="<<LlocB
+        gsInfo<<"  localized="<<localizedB<<"  LlocB="<<LlocB
               <<"  bracketB="<<bracketB<<"  floorB="<<floorB<<"\n";
 
         CHECK(localizedB);
@@ -2411,7 +2407,7 @@ TEST(localize_crossing_bracket_termination_reason_is_pinned)
         // threshold 2.0 leaves 4x headroom; the point is "a different stop reason",
         // not a calibrated number.
         CHECK(bracketB > 2.0*capBracketRef);
-        // Consistency (C6: s == dLambda here, so the true crossing lies inside the
+        // Consistency (s == dLambda here, so the true crossing lies inside the
         // bracket the low endpoint sits at).
         CHECK(math::abs(LlocB - 1.0) <= bracketB + 1e-8);
     }
@@ -2420,7 +2416,7 @@ TEST(localize_crossing_bracket_termination_reason_is_pinned)
     // Restore BisecLengthFloor to its default (1e-6, floorC = 4e-7, far below any
     // reachable bracket here) and set BisecMax=3 => capBracketC = 3*|dLb|/2^3 =
     // 3*0.4/8 = 0.15 (the SAME 3x mechanism as Arm A/capBracketRef, just at a
-    // different BisecMax -- MEASURED via the same scratch run: "3 probe(s),
+    // different BisecMax -- MEASURED via a Verbose=true run: "3 probe(s),
     // stopped on BisecMax, bracket width = 0.15"). Arm C is NOT a duplicate of
     // Arm A: Arm A alone would still pass if BisecMax were hard-coded to 10 inside
     // the loop. Arm C is what shows the bound tracks the OPTION.
@@ -2438,12 +2434,13 @@ TEST(localize_crossing_bracket_termination_reason_is_pinned)
         solverC.applyOptions();
         solverC.initialize();
 
-        ExplorationLocalizeProbe explC(&solverC);
+        gsALMExplorationAdapter<real_t> accessC(&solverC);
+        ExplorationLocalizeProbe explC(&accessC);
         explC.options().setReal("Length",0.4);
         explC.options().setReal("BisecLengthFloor",1e-6);   // explicit, not inherited
         explC.options().setInt ("BisecMax",3);               // explicit, not inherited
 
-        // Seeding (C5), repeated verbatim before every call.
+        // Seeding, repeated verbatim before every call.
         solverC.setSolution(Uold0,Lold0);
         solverC.setPrevious(Uold0,Lold0);
         solverC.setIndicator(0);
@@ -2453,7 +2450,7 @@ TEST(localize_crossing_bracket_termination_reason_is_pinned)
         const bool localizedC = explC.localizeCrossing(Uold0,Lold0,negOld, Ucur0,Lcur0,negCur,
                                                         dLb,dLb0, /*cid*/2, UlocC,LlocC,bracketC);
         const real_t floorC = explC.options().getReal("BisecLengthFloor") * math::abs(dLb0);
-        gsInfo<<"  [T4b/ArmC] localized="<<localizedC<<"  LlocC="<<LlocC
+        gsInfo<<"  localized="<<localizedC<<"  LlocC="<<LlocC
               <<"  bracketC="<<bracketC<<"  floorC="<<floorC<<"\n";
 
         CHECK(localizedC);
@@ -2463,14 +2460,12 @@ TEST(localize_crossing_bracket_termination_reason_is_pinned)
 }
 
 // ---------------------------------------------------------------------------
-// Coverage for the SHIPPED C_start dedup predicate (the
+// Coverage for the C_start dedup predicate (the
 // "RetraceHits" two-clause rule -- gsALMExploration.hpp's C_start block,
 // opened by `--- C_start dedup (simplified eq. 8.1)`).
 //
-// STEP 0 (spec-mandated): where and on what quantity the shipped predicate is
-// evaluated, read from the shipped code before designing anything below.
 // traceSweep's C_start block runs, for a branch curve, at EVERY accepted step
-// with stepsTaken >= StartSteps (the evaluation GATE, unchanged).
+// with stepsTaken >= StartSteps.
 // retraceDistance(Ucur,Lcur,cid,...) -- the MIN ratio over every OTHER curve's
 // stored points, ratio = max(||dU||/max(1,||U_p||), |dL|/max(1,|L_p|)) -- is
 // compared against retraceThreshold() = RetraceTol*sqrt(StartSteps*SwitchLength
@@ -2478,38 +2473,32 @@ TEST(localize_crossing_bracket_termination_reason_is_pinned)
 // for the rest of the sweep (it does not grow with stepsTaken). The DECISION
 // is two clauses (RetraceHits):
 //   clause A: stepsTaken == StartSteps, below threshold discards
-//             unconditionally -- bit-identical to the pre-01 predicate at that
-//             one step (RetraceHits <= 0 reproduces this ALONE: clause B off).
+//             unconditionally (RetraceHits <= 0 selects this clause ALONE:
+//             clause B off).
 //   clause B: RetraceHits (default 2) CONSECUTIVE below-threshold evaluations
 //             past StartSteps discard the sweep (belowRun >= RetraceHits,
 //             reset to 0 by any at-or-above-threshold evaluation, never reset
-//             by the spawnedJobs guard). RetraceHits = 1 reproduces the original
-//             shipped one-hit-anywhere-discards predicate.
-// RetraceHits is therefore exactly the "option knob that restores the pre-fix
-// predicate" the task's falsification precedence (A) asks for: <= 0 is the
-// genuine pre-01 defect, 1 is the first (too aggressive) fix, 2 (default,
-// unset below) is the shipped fix under test. No library file is touched by
-// any test here -- every RED/GREEN pair below is a permanent, non-rotting
-// TEST() that only changes this ONE option on the SAME fixture.
+//             by the spawnedJobs guard). RetraceHits = 1 is the one-hit rule:
+//             any single below-threshold evaluation discards.
+// Clause A alone misses a child that escapes and later collapses; the one-hit
+// rule discards a genuine branch after one transient dip; the default 2
+// handles both. Each control/live pair below changes only this ONE option on
+// the SAME fixture.
 //
 // Fixture P's constant SwitchLength == Length == 0.05 with StartSteps == 3
 // gives effective threshold RetraceTol*sqrt(3) = 8e-2*sqrt(3) = 0.13856...
-// -- the "uncovered SwitchLength == Length (1.73x RetraceTol)" configuration
-// plan.md flagged as having no existing oracle; both fixtures below use it.
+// (1.73x RetraceTol); both fixtures below use this configuration.
 // ---------------------------------------------------------------------------
 
 /// gsALMLoadControl that snaps the state onto fixture P's TRIVIAL branch
 /// (lambda,0) -- an EXACT equilibrium of the fixture (R1 = lambda-0-lambda = 0,
 /// R2 = 0-lambda*0+0 = 0) -- once a sweep has escaped past the fork on the
 /// NEGATIVE mode. Models a branch child whose leg falls back onto branch A
-/// AFTER having escaped: the geometry the C_start dedup missed pre-01 and
-/// the one-hit rule over-corrected for on a merely-transient dip
-/// (see TransientCrossLoadControl below). Pattern imitated verbatim in
-/// structure from FlakyLoadControl / runFlakyExploration
-/// above: derives gsALMLoadControl<real_t>, overrides step(),
-/// proven (by those tests) to reach the explorer through the gsALMBase<real_t>*
-/// it holds (gsALMBase.h: step(), setSolution(), solutionU(),
-/// solutionL(), all public virtual).
+/// AFTER having escaped: the geometry clause A alone misses (the merely transient dip of
+/// TransientCrossLoadControl below is what the one-hit rule wrongly discards). Like
+/// FlakyLoadControl it derives gsALMLoadControl<real_t> and overrides step(), which reaches
+/// the explorer through the gsALMBase<real_t>* it holds (gsALMBase.h: step(),
+/// setSolution(), solutionU(), solutionL(), all public virtual).
 class FallBackLoadControl : public gsALMLoadControl<real_t>
 {
     typedef gsALMLoadControl<real_t> Base;
@@ -2560,24 +2549,23 @@ private:
 
 /// gsALMLoadControl that models a GENUINE branch sweep transversally crossing
 /// an already-stored curve: ONE forced near-miss state (close to, but NOT on,
-/// the trivial branch -- see the note on criterion-1 consistency below), then
+/// the trivial branch -- see the note below on consistency with the main test's
+/// invariant (no direct child point with L >= 1.02 and |u2| < 0.1)), then
 /// immediately healed back onto fixture P's true bifurcated-branch equilibrium
 /// at the very next accepted step, after which the sweep is never touched
-/// again. This is the coverage gap a comment in gsALMExploration.hpp names directly
-/// ("untested in this tree -- no oracle has that shape",
-/// C_start block comment): the existing fixtures in this
+/// again. No other fixture of this file has this shape: the existing fixtures in this
 /// file are all MONOTONE-DEPARTING (retrace ratio only grows), so nothing
 /// exercises a single dip-and-recover.
 ///
 /// Why the near-miss point is NOT exactly (lambda,0) (unlike FallBackLoadControl
 /// above): a point with L >= 1.02 and |u2| == 0 on a parentCurve == 0 child is
-/// EXACTLY the shape criterion 1 (below) forbids for a surviving direct child.
+/// EXACTLY the shape that invariant forbids for a surviving direct child.
 /// Placing the crossing there would make the suite assert P (FallBack test)
 /// and not-P (this one) about the same library behaviour on the same kind of
 /// point. Instead the near-miss magnitude is chosen to be simultaneously (a)
 /// BELOW the effective retrace threshold against the parent's own point at the
-/// same lambda, and (b) AT OR ABOVE the criterion-1 floor of 0.1 -- see the
-/// runner's own derivation comment for the numbers.
+/// same lambda, and (b) AT OR ABOVE that invariant's floor of 0.1 -- see
+/// runTransientCrossExploration for the numbers.
 class TransientCrossLoadControl : public gsALMLoadControl<real_t>
 {
     typedef gsALMLoadControl<real_t> Base;
@@ -2606,7 +2594,7 @@ public:
     /// Number of near-miss injections (stage 0->1 firings; pinned to 1 below).
     index_t crossed() const { return m_crossed; }
 
-    /// MEASURED (this file): this solver instance is SHARED across
+    /// MEASURED: this solver instance is SHARED across
     /// every sweep of every job in the exploration, so m_stage on its own is
     /// not enough to confine the heal to the sweep the cross fired in -- the
     /// sweep that fires stage 0->1 can itself be discarded (its single
@@ -2653,12 +2641,12 @@ public:
             ++m_crossed;
             m_stage = 1;                 // self-disarms stage 0: one crossing only
         }
-        // MEASURED (this file): the near-miss's off-manifold state
+        // MEASURED: the near-miss's off-manifold state
         // triggers an inertia flip, which traceSweep's singular-point detection
         // localizes via _localizeCrossing's OWN internal bisection probes --
-        // and those probes ALSO call m_solver->step() (a report
-        // documents this: "_localizeCrossing's bisection probes leave
-        // m_solver's arc length at whatever the LAST probe used", ~1000x
+        // and those probes ALSO call m_solver->step()
+        // (_localizeCrossing's bisection probes leave
+        // m_solver's arc length at whatever the LAST probe used, ~1000x
         // smaller than a full step). A naive "heal on the next successful
         // call" trigger fires on the FIRST such probe (lambda barely above
         // m_crossL), corrupting the probe's own state and leaving the REAL
@@ -2712,7 +2700,8 @@ gsALMLandscape<real_t> runFallBackExploration(index_t retraceHits, bool verbose,
     solver.initialize();
     solver.arm(/*snapAboveL*/1.175);
 
-    gsALMExploration<real_t> expl(&solver);
+    gsALMExplorationAdapter<real_t> access(&solver);
+    gsALMExploration<real_t> expl(&access);
     expl.options().setInt   ("MaxCurves",4);
     expl.options().setInt   ("MaxPointsPerCurve",40);
     expl.options().setReal  ("Length",0.05);
@@ -2740,10 +2729,10 @@ gsALMLandscape<real_t> runFallBackExploration(index_t retraceHits, bool verbose,
 /// see the exclusion check in the live test below): forced u2 = 0.14 there
 /// gives ratio (vs the parent's own point at the same lambda, ratioL ~= 0) =
 /// |0.14-0|/max(1,1.25) = 0.112 -- 0.81x threshold, BELOW it (one hit), while
-/// >= the 0.1 criterion-1 floor (see TransientCrossLoadControl's own doc for
+/// >= the main test's invariant floor of 0.1 (see TransientCrossLoadControl's own doc for
 /// why that matters). At step 4 (natural, lambda=1.20, |u2|=0.6325) the ratio
 /// is 0.6325/1.20 = 0.527, well above threshold, so the crossing genuinely
-/// fires ONCE, not from step 4 onward. MEASURED (this file): the heal fires
+/// fires ONCE, not from step 4 onward. MEASURED: the heal fires
 /// one step later at lambda = 1.29985, restoring u2 = 0.7744 = sqrt(2*0.29985)
 /// exactly, and the sweep then continues naturally on the true branch.
 gsALMLandscape<real_t> runTransientCrossExploration(index_t retraceHits, bool verbose,
@@ -2766,7 +2755,8 @@ gsALMLandscape<real_t> runTransientCrossExploration(index_t retraceHits, bool ve
     solver.initialize();
     solver.arm(/*crossAboveL*/1.22, /*crossedU2*/0.14, /*switchLength*/0.05);
 
-    gsALMExploration<real_t> expl(&solver);
+    gsALMExplorationAdapter<real_t> access(&solver);
+    gsALMExploration<real_t> expl(&access);
     expl.options().setInt   ("MaxCurves",4);
     expl.options().setInt   ("MaxPointsPerCurve",40);
     expl.options().setReal  ("Length",0.05);
@@ -2785,11 +2775,10 @@ gsALMLandscape<real_t> runTransientCrossExploration(index_t retraceHits, bool ve
 }
 
 // ---------------------------------------------------------------------------
-// CONTROL for the escape-then-collapse fixture: RetraceHits <= 0 reproduces
-// the GENUINE pre-01 predicate (clause A only, evaluated once, at
-// stepsTaken == StartSteps). Declared FIRST on purpose, mirroring the existing
-// control/live pair TEST(exploration_flaky_mock_is_neutral_when_not_failing)
-// / TEST(exploration_failed_step_is_not_recorded). Expected RED: the
+// Control for the escape-then-collapse fixture: RetraceHits <= 0 selects clause A only
+// (evaluated once, at stepsTaken == StartSteps). Declared first, like the control/live pair
+// TEST(exploration_flaky_mock_is_neutral_when_not_failing) /
+// TEST(exploration_failed_step_is_not_recorded). The
 // escaped-then-collapsed phantom SURVIVES, because clause A's one evaluation
 // at step 3 reads ABOVE threshold (0.4763 vs 0.13856) and no later step is
 // ever re-examined under this predicate.
@@ -2804,8 +2793,8 @@ TEST(exploration_escape_child_survives_under_pre01_predicate)
 
     // The phantom must be FOUND: a direct child (parentCurve == 0) with a
     // point at L >= 1.02 sitting on the trivial branch (|u2| < 0.1) -- exactly
-    // the shape criterion 1 forbids in the live test below. Its PRESENCE here
-    // is the RED state this control exists to show.
+    // the shape the main test below forbids. Its PRESENCE here shows that clause A
+    // alone does not remove the phantom.
     bool foundPhantomPoint = false;
     for (index_t c = 0; c != static_cast<index_t>(ls.nCurves()); ++c)
     {
@@ -2823,16 +2812,10 @@ TEST(exploration_escape_child_survives_under_pre01_predicate)
 }
 
 // ---------------------------------------------------------------------------
-// MAIN TEST: the SHIPPED C_start dedup (RetraceHits is set explicitly
-// to 2 below, which equals the defaultOptions() default -- so this genuinely
-// exercises "the shipped predicate", not one more knob setting) removes the
-// escape-then-collapse phantom while the genuine sibling survives.
-//
-// Falsification (mandatory, both halves recorded): this test
-// was run once against retraceHits = 0 above (RED, phantom survives) and
-// against the shipped default below (GREEN); the report additionally quotes a
-// temporary retraceHits = 0 substitution INTO this exact test body, rebuilt,
-// showing the SAME assertions below go red, then restored.
+// The default C_start dedup (RetraceHits is set explicitly to 2 below, which equals the
+// defaultOptions() default) removes the escape-then-collapse phantom while the genuine
+// sibling survives. The control test above shows the same fixture keeps the phantom
+// under clause A alone.
 // ---------------------------------------------------------------------------
 TEST(exploration_c_start_dedup_removes_escaped_and_collapsed_child)
 {
@@ -2841,10 +2824,10 @@ TEST(exploration_c_start_dedup_removes_escaped_and_collapsed_child)
         runFallBackExploration(/*retraceHits*/2, false, snapped);
     dumpLandscape(ls);
 
-    // Criterion 3 (mock counter, pinned): the one-shot snap fired exactly once.
+    // Mock counter, pinned: the one-shot snap fired exactly once.
     CHECK_EQUAL(1, snapped);
 
-    // Criterion 1 (invariant, outcome-agnostic): no DIRECT child's point past
+    // Invariant, outcome-agnostic: no DIRECT child's point past
     // the fork may sit on the trivial branch. Scoped to parentCurve == 0, per
     // this file's own convention (TEST(branch_coordinates_and_stability) and
     // TEST(symmetric_branches_or_dedup)'s `cv.parentCurve != 0` guard) -- a grandchild
@@ -2865,9 +2848,9 @@ TEST(exploration_c_start_dedup_removes_escaped_and_collapsed_child)
                 CHECK(math::abs(pt.U[1]) >= 0.1);
         }
     }
-    gsInfo << "  [T04/A] grandchildren (parentCurve > 0) present: " << grandchildren << "\n";
+    gsInfo << "  grandchildren (parentCurve > 0) present: " << grandchildren << "\n";
 
-    // Criterion 2 (positive artifact, anti-vacuous): at least one direct child
+    // Positive artifact, anti-vacuous: at least one direct child
     // still exists, is genuine (max|u2| >= 0.1), and its past-the-fork points
     // satisfy the analytic branch relations -- reusing TEST(branch_coordinates_and_stability)'s
     // exact pattern (the `2.0*pt.L - 1.0` / `2.0*(pt.L - 1.0)` branch-relation checks).
@@ -2897,9 +2880,9 @@ TEST(exploration_c_start_dedup_removes_escaped_and_collapsed_child)
 }
 
 // ---------------------------------------------------------------------------
-// CONTROL for the transversal-crossing fixture: RetraceHits = 1 reproduces
-// the original shipped one-hit-anywhere-discards predicate. Declared before the
-// live test, same convention as above. Expected RED: the GENUINE crossing
+// Control for the transversal-crossing fixture: RetraceHits = 1 selects the one-hit rule
+// (any single below-threshold evaluation discards the sweep). Declared before the live
+// test, same convention as above. With it, the GENUINE crossing
 // child is WRONGLY discarded by the single below-threshold hit at step 5,
 // even though it resumes the true branch immediately afterwards.
 // ---------------------------------------------------------------------------
@@ -2912,7 +2895,7 @@ TEST(exploration_transversal_crossing_discarded_under_onehit_predicate)
 
     CHECK_EQUAL(1, crossed);   // the injection landed
 
-    // The RED state: no surviving direct child reaches the positive mode's
+    // Expected outcome: no surviving direct child reaches the positive mode's
     // amplitude the crossing sweep was heading for (max|u2| >= 0.1 well past
     // the fork, e.g. at the sweep's own later points where the healed branch
     // would have reached |u2| > 0.3 by lambda = 1.4). A one-hit predicate
@@ -2932,15 +2915,11 @@ TEST(exploration_transversal_crossing_discarded_under_onehit_predicate)
 }
 
 // ---------------------------------------------------------------------------
-// MAIN TEST (coverage gap): the SHIPPED C_start dedup does NOT
-// discard a genuine branch that transversally crosses an already-stored curve
-// once and then leaves again -- the persistence-aware predicate added
-// specifically to distinguish this from FallBackLoadControl's permanent
-// collapse above. RetraceHits is set explicitly to 2 below, which equals the
-// shipped default.
-//
-// Falsification: quoted in the report the same way as the escape test above
-// (retraceHits = 1 substituted into this body, rebuilt, RED; restored, GREEN).
+// The default C_start dedup does NOT discard a genuine branch that
+// transversally crosses an already-stored curve once and then leaves again:
+// the persistence-aware predicate tells this apart from FallBackLoadControl's
+// permanent collapse above. RetraceHits is set explicitly to 2 below, which
+// equals the default.
 // ---------------------------------------------------------------------------
 TEST(exploration_c_start_dedup_keeps_transversal_crossing_child)
 {
@@ -2955,7 +2934,7 @@ TEST(exploration_c_start_dedup_keeps_transversal_crossing_child)
     for (index_t c = 0; c != static_cast<index_t>(ls.nCurves()); ++c)
         if (ls.curve(c).parentCurve > 0)
             ++grandchildren;
-    gsInfo << "  [T04/B] grandchildren (parentCurve > 0) present: " << grandchildren << "\n";
+    gsInfo << "  grandchildren (parentCurve > 0) present: " << grandchildren << "\n";
 
     // The genuine (positive-mode) child must survive with its healed tail
     // intact: max|u2| >= 0.1, and EVERY past-the-fork point except the single
@@ -3008,7 +2987,7 @@ TEST(exploration_c_start_dedup_keeps_transversal_crossing_child)
             CHECK_CLOSE(2.0*(pt.L - 1.0), pt.U[1]*pt.U[1], 1e-6);
             ++relationChecked;
         }
-        // MEASURED completion-check hardening: the
+        // Beyond the branch-relation checks: the
         // criteria above prove the healed point lies ON the analytic branch,
         // but NOT that its retrace distance to the parent is genuinely above
         // threshold -- CHECK_CLOSE's 1e-6 tolerance says nothing about that.
@@ -3028,7 +3007,7 @@ TEST(exploration_c_start_dedup_keeps_transversal_crossing_child)
         {
             const gsALMLandscape<real_t>::Point & healed = cv.points[nearMissIdx + 1];
             const real_t ratio = math::abs(healed.U[1]) / math::max((real_t)1.0, healed.L);
-            gsInfo << "  [T04/B] healed point: L=" << healed.L << " u2=" << healed.U[1]
+            gsInfo << "  healed point: L=" << healed.L << " u2=" << healed.U[1]
                    << " ratio=" << ratio << " vs threshold=" << effectiveThreshold << "\n";
             CHECK(ratio > effectiveThreshold);
         }
@@ -3040,7 +3019,7 @@ TEST(exploration_c_start_dedup_keeps_transversal_crossing_child)
     // that some genuine curve happens to exist).
     CHECK(relationChecked >= 1);
     CHECK_EQUAL(1, nearMissPoints);
-    gsInfo << "  [T04/B] near-miss points on the surviving child: " << nearMissPoints
+    gsInfo << "  near-miss points on the surviving child: " << nearMissPoints
            << ", branch-relation points checked: " << relationChecked << "\n";
 }
 
@@ -3053,18 +3032,16 @@ TEST(exploration_c_start_dedup_keeps_transversal_crossing_child)
 // involved) so the four calls are reproduced verbatim, in the FALLBACK-NUDGE
 // path's exact order, and observed through the
 // existing public indicator()/isStable() plus the read-only accessors
-// added to gsALMBase.h (getLengthPrev()/stepTaken()/solutionUPrev()/
+// of gsALMBase.h (getLengthPrev()/stepTaken()/solutionUPrev()/
 // solutionLPrev()/stabilityPrev()).
 //
-// This test does NOT cover the claim's "not reset but proven unread" members
+// Not covered here: the claim's "not reset but proven unread" members
 // (m_arcLength_prev on the fallback-nudge path, m_stepTaken, m_stabilityPrev,
-// m_negatives, m_stabilityVec -- see C3/C9): pinning THAT
-// requires forcing those members to a wrong value from outside gsALMBase,
-// which needs a write-capable hook the allowed file scope forbids shipping
-// (gsALMBase.h may only gain READ-ONLY accessors). That finding is instead
-// backed by a reverted, run-and-diffed instrument:
-// landscape.csv is BYTE-IDENTICAL for oracle b/c whether or not those members
-// are corrupted after seeding.
+// m_negatives, m_stabilityVec). Pinning them requires forcing those members to
+// a wrong value from outside gsALMBase, which needs a write hook on gsALMBase.
+// MEASURED instead: landscape.csv of example_ModifiedBratuExploration --sptestit 7, with and
+// without --forcingCallback, is BYTE-IDENTICAL whether or not those members are
+// corrupted after seeding.
 // ---------------------------------------------------------------------------
 TEST(seeding_resets_far_end_state_and_inertia_indicator)
 {
@@ -3140,6 +3117,524 @@ TEST(seeding_resets_far_end_state_and_inertia_indicator)
     CHECK_EQUAL((int)gsStatus::Success, (int)fresh.step());
     CHECK_CLOSE(fresh.solutionL(), solver.solutionL(), 1e-12);
     CHECK_CLOSE(0.0, (fresh.solutionU()-solver.solutionU()).norm(), 1e-12);
+}
+
+// ---------------------------------------------------------------------------
+// The solver interface gsALMExplorationSolver and its gsALMBase adapter
+// ---------------------------------------------------------------------------
+
+namespace
+{
+
+typedef gsALMBase<real_t>              BaseALM;
+typedef gsALMExplorationSolver<real_t> SolverInterface;
+
+// One name function per enum. Each switch lists every enumerator, has no
+// default, and -Wswitch is an error inside this region: an enumerator added to
+// either enum without a case here fails to compile. The pair tables of
+// adapter_maps_every_enumerator_to_its_namesake must be extended by hand.
+// The switch is over the enum type itself, since -Wswitch ignores an integer.
+#if defined(__GNUC__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic error "-Wswitch"
+#endif
+std::string baseVerdictName(BaseALM::SPverdict::type v)
+{
+    switch (v)
+    {
+    case BaseALM::SPverdict::NotTested:  return "NotTested";
+    case BaseALM::SPverdict::Unresolved: return "Unresolved";
+    case BaseALM::SPverdict::Limit:      return "Limit";
+    case BaseALM::SPverdict::Branch:     return "Branch";
+    }
+    return "<not an enumerator>";
+}
+
+std::string interfaceVerdictName(SolverInterface::singularPoint::type v)
+{
+    switch (v)
+    {
+    case SolverInterface::singularPoint::NotTested:  return "NotTested";
+    case SolverInterface::singularPoint::Unresolved: return "Unresolved";
+    case SolverInterface::singularPoint::Limit:      return "Limit";
+    case SolverInterface::singularPoint::Branch:     return "Branch";
+    }
+    return "<not an enumerator>";
+}
+
+std::string baseTangentName(BaseALM::branchTangent::type v)
+{
+    switch (v)
+    {
+    case BaseALM::branchTangent::Success:        return "Success";
+    case BaseALM::branchTangent::TrivialBranch:  return "TrivialBranch";
+    case BaseALM::branchTangent::ModeUnresolved: return "ModeUnresolved";
+    case BaseALM::branchTangent::Degenerate:     return "Degenerate";
+    case BaseALM::branchTangent::AssemblyFailed: return "AssemblyFailed";
+    }
+    return "<not an enumerator>";
+}
+
+std::string interfaceTangentName(SolverInterface::branchTangent::type v)
+{
+    switch (v)
+    {
+    case SolverInterface::branchTangent::Success:        return "Success";
+    case SolverInterface::branchTangent::TrivialBranch:  return "TrivialBranch";
+    case SolverInterface::branchTangent::ModeUnresolved: return "ModeUnresolved";
+    case SolverInterface::branchTangent::Degenerate:     return "Degenerate";
+    case SolverInterface::branchTangent::AssemblyFailed: return "AssemblyFailed";
+    }
+    return "<not an enumerator>";
+}
+#if defined(__GNUC__)
+#pragma GCC diagnostic pop
+#endif
+
+// The explorer prints the integer value of a branch-tangent outcome and of a
+// verdict in verbose mode, so the two enums must agree numerically as well as
+// by name.
+static_assert((int)BaseALM::SPverdict::NotTested  == (int)SolverInterface::singularPoint::NotTested,  "verdict value mismatch: NotTested");
+static_assert((int)BaseALM::SPverdict::Unresolved == (int)SolverInterface::singularPoint::Unresolved, "verdict value mismatch: Unresolved");
+static_assert((int)BaseALM::SPverdict::Limit      == (int)SolverInterface::singularPoint::Limit,      "verdict value mismatch: Limit");
+static_assert((int)BaseALM::SPverdict::Branch     == (int)SolverInterface::singularPoint::Branch,     "verdict value mismatch: Branch");
+static_assert((int)BaseALM::branchTangent::Success        == (int)SolverInterface::branchTangent::Success,        "tangent value mismatch: Success");
+static_assert((int)BaseALM::branchTangent::TrivialBranch  == (int)SolverInterface::branchTangent::TrivialBranch,  "tangent value mismatch: TrivialBranch");
+static_assert((int)BaseALM::branchTangent::ModeUnresolved == (int)SolverInterface::branchTangent::ModeUnresolved, "tangent value mismatch: ModeUnresolved");
+static_assert((int)BaseALM::branchTangent::Degenerate     == (int)SolverInterface::branchTangent::Degenerate,     "tangent value mismatch: Degenerate");
+static_assert((int)BaseALM::branchTangent::AssemblyFailed == (int)SolverInterface::branchTangent::AssemblyFailed, "tangent value mismatch: AssemblyFailed");
+
+/// A gsALMLoadControl whose forwarded gsALMBase virtuals compute nothing: each
+/// override appends its own gsALMBase member name to \a calls, stores the
+/// arguments it received, and answers with a preset value. An adapter that
+/// forwards to the wrong member, with the wrong arguments, or twice, is then
+/// visible in \a calls and in the stored arguments; an adapter that drops or
+/// alters a result is visible in the value the interface call returns. The
+/// operators of the problem are never evaluated, so none of this depends on a
+/// solve. Option reads are not recorded: the key read by an option accessor is
+/// observed by setting the option and reading it back.
+class RecordingLoadControl : public gsALMLoadControl<real_t>
+{
+    typedef gsALMLoadControl<real_t> Base;
+public:
+    RecordingLoadControl(ALMJacobian_t & Jacobian, ALMResidual_t & ALResidual,
+                         gsVector<real_t> & Force)
+    : Base(Jacobian,ALResidual,Force),
+      argL(-99), argLength(-99), argIndicator(-99), argLstar(-99), argTangentL(-99), argShift(-99),
+      argJacobian(false), argSwitchBranch(false), argTestPoint(false),
+      presetBifurcation(false), presetVerdict(BaseALM::SPverdict::NotTested),
+      presetTangent(BaseALM::branchTangent::Success)
+    {
+        presetU.resize(2);     presetU     << 1.5, -2;
+        presetV.resize(2);     presetV     << 0.5, 0.25;
+        presetTau.resize(2);   presetTau   << 4, -4;
+        presetUPrev.resize(2); presetUPrev << 3, 4;      // norm exactly 5
+    }
+
+    void setSolution(const gsVector<real_t> & U, const real_t & L) override
+    { calls.push_back("setSolution"); argU = U; argL = L; }
+
+    void setPrevious(const gsVector<real_t> & Uprev, const real_t & Lprev) override
+    { calls.push_back("setPrevious"); argU = Uprev; argL = Lprev; }
+
+    // gsALMBase has four setLength overloads, and the other three call the
+    // one-argument one internally. Each is overridden under its own name, so
+    // a forwarding to a different overload is visible in calls.
+    void setLength(real_t length) override
+    { calls.push_back("setLength"); argLength = length; }
+    void setLength(real_t length, bool) override
+    { calls.push_back("setLength(T,bool)"); argLength = length; }
+    void setLength(real_t length, bool, index_t) override
+    { calls.push_back("setLength(T,bool,index_t)"); argLength = length; }
+    void setLength(real_t length, index_t) override
+    { calls.push_back("setLength(T,index_t)"); argLength = length; }
+
+    void setIndicator(real_t value) override
+    { calls.push_back("setIndicator"); argIndicator = value; }
+
+    const gsVector<real_t> & solutionU() const override { calls.push_back("solutionU"); return presetU; }
+    real_t solutionL() const override { calls.push_back("solutionL"); return 0.75; }
+    gsStatus step() override { calls.push_back("step"); return gsStatus::NotConverged; }
+    index_t numIterations() const override { calls.push_back("numIterations"); return 7; }
+
+    gsStatus computeStability(bool jacobian, real_t shift) override
+    { calls.push_back("computeStability"); argJacobian = jacobian; argShift = shift; return gsStatus::AssemblyError; }
+
+    real_t indicator() const override { calls.push_back("indicator"); return -2.5; }
+    index_t negatives() const override { calls.push_back("negatives"); return 3; }
+
+    bool isBifurcation(bool jacobian) override
+    { calls.push_back("isBifurcation"); argJacobian = jacobian; return presetBifurcation; }
+
+    index_t singularPointVerdict() const override
+    { calls.push_back("singularPointVerdict"); return presetVerdict; }
+
+    gsStatus computeSingularPoint(const gsVector<real_t> & U, const real_t & L,
+                                  bool switchBranch, bool jacobian, bool testPoint) override
+    {
+        calls.push_back("computeSingularPoint");
+        argU = U; argL = L;
+        argSwitchBranch = switchBranch; argJacobian = jacobian; argTestPoint = testPoint;
+        return gsStatus::OtherError;
+    }
+
+    const gsVector<real_t> & solutionV() const override { calls.push_back("solutionV"); return presetV; }
+
+    BaseALM::branchTangent::type
+    computeBranchTangent(const gsVector<real_t> & Ustar, const real_t & Lstar,
+                         const gsVector<real_t> & phi1, const gsVector<real_t> & tangentU0,
+                         const real_t & tangentL0, gsVector<real_t> & tau1U, real_t & tau1L) override
+    {
+        calls.push_back("computeBranchTangent");
+        argUstar = Ustar; argLstar = Lstar; argPhi = phi1; argTangentU = tangentU0; argTangentL = tangentL0;
+        tau1U = presetTau; tau1L = 0.0625;
+        return presetTangent;
+    }
+
+    real_t foldTestFunction() const override { calls.push_back("foldTestFunction"); return 0.375; }
+    const gsVector<real_t> & solutionUPrev() const override { calls.push_back("solutionUPrev"); return presetUPrev; }
+    real_t solutionLPrev() const override { calls.push_back("solutionLPrev"); return 0.25; }
+    real_t getLengthPrev() const override { calls.push_back("getLengthPrev"); return 0.125; }
+    bool stepTaken() const override { calls.push_back("stepTaken"); return true; }
+    index_t stabilityPrev() const override { calls.push_back("stabilityPrev"); return -1; }
+
+    /// Names of the overridden members called since the last clear, in call order.
+    mutable std::vector<std::string> calls;
+
+    gsVector<real_t> argU, argUstar, argPhi, argTangentU;
+    real_t argL, argLength, argIndicator, argLstar, argTangentL, argShift;
+    bool argJacobian, argSwitchBranch, argTestPoint;
+
+    bool presetBifurcation;
+    index_t presetVerdict;
+    BaseALM::branchTangent::type presetTangent;
+    gsVector<real_t> presetU, presetV, presetTau, presetUPrev;
+};
+
+/// True when exactly one overridden member was called and it is \a name.
+bool calledOnce(const RecordingLoadControl & rec, const std::string & name)
+{
+    return rec.calls.size() == 1 && rec.calls[0] == name;
+}
+
+/// True when the two vectors have the same size and identical entries. The
+/// adapter copies or passes by reference, so equality is exact.
+bool sameVector(const gsVector<real_t> & a, const gsVector<real_t> & b)
+{
+    return a.size() == b.size() && (a - b).norm() == 0;
+}
+
+/// A solver that implements only the pure virtuals of the interface, as
+/// inert stubs. Every member is marked override, so a member renamed in the
+/// interface is a compile error here; a pure virtual added to the interface is
+/// a compile error where the class is instantiated, since it would be abstract;
+/// printHistory and foldTestFunction keep the interface defaults.
+class MinimalExplorationSolver : public gsALMExplorationSolver<real_t>
+{
+public:
+    MinimalExplorationSolver() { m_U.setZero(2); }
+
+    void setSolution(const gsVector<real_t> &, const real_t &) override { }
+    void setPrevious(const gsVector<real_t> &, const real_t &) override { }
+    void setLength(real_t) override { }
+    void setIndicator(real_t) override { }
+    const gsVector<real_t> & solutionU() const override { return m_U; }
+    real_t solutionL() const override { return 0; }
+    gsStatus step() override { return gsStatus::NotStarted; }
+    index_t numIterations() const override { return 0; }
+    index_t maxIterations() const override { return 0; }
+    gsStatus computeStability() override { return gsStatus::NotStarted; }
+    real_t indicator() const override { return 0; }
+    index_t negatives() const override { return 0; }
+    bool isBifurcation() override { return false; }
+    singularPoint::type singularPointVerdict() const override { return singularPoint::NotTested; }
+    gsStatus computeSingularPoint(const gsVector<real_t> &, const real_t &) override
+    { return gsStatus::NotStarted; }
+    const gsVector<real_t> & criticalMode() const override { return m_U; }
+    bool compositeSingularPoint() const override { return false; }
+    real_t perturbation() const override { return 0; }
+    branchTangent::type computeBranchTangent(const gsVector<real_t> &, const real_t &,
+                                             const gsVector<real_t> &, const gsVector<real_t> &,
+                                             const real_t &, gsVector<real_t> &, real_t &) override
+    { return branchTangent::ModeUnresolved; }
+
+private:
+    gsVector<real_t> m_U;
+};
+
+} // namespace
+
+// Every interface member reaches the gsALMBase member it is documented to
+// reach, exactly once, with the documented fixed arguments, and the result
+// returned to the caller is the one the solver produced. The recording solver
+// supplies values no other member returns, so a mis-wired forwarding (a
+// neighbouring getter, an overload, a dropped result) changes the observable.
+// singularPointVerdict is counted in adapter_maps_every_enumerator_to_its_namesake.
+// Reference identity is checked for the two vector getters: the interface
+// returns const gsVector<T>&, so the adapter must return the solver's own
+// object, not a temporary or a copy.
+// Observables are exact: the adapter copies or passes by reference and the
+// preset values are exactly representable.
+TEST(adapter_forwards_each_member_to_the_named_gsALMBase_call)
+{
+    AlmProblem prob = pitchforkProblem();
+    RecordingLoadControl rec(prob.Jacobian, prob.ALResidual, prob.Force);
+    gsALMExplorationAdapter<real_t> access(&rec);
+    SolverInterface & solver = access;
+
+    // Setters: the arguments arrive unchanged at the named member.
+    gsVector<real_t> U(2), U2(2);
+    U << 0.5, -1;
+    U2 << -3, 0.125;
+    solver.setSolution(U, 0.5);
+    CHECK(calledOnce(rec, "setSolution"));
+    CHECK(sameVector(U, rec.argU));
+    CHECK_EQUAL(real_t(0.5), rec.argL);
+
+    rec.calls.clear();
+    solver.setPrevious(U2, 0.25);
+    CHECK(calledOnce(rec, "setPrevious"));
+    CHECK(sameVector(U2, rec.argU));
+    CHECK_EQUAL(real_t(0.25), rec.argL);
+
+    // gsALMBase has four setLength overloads, and the other three call the
+    // one-argument one internally. Each is overridden in the recording solver
+    // under its own name, so a forwarding to another overload fails calledOnce.
+    rec.calls.clear();
+    solver.setLength(real_t(0.03));
+    CHECK(calledOnce(rec, "setLength"));
+    CHECK_EQUAL(real_t(0.03), rec.argLength);
+
+    rec.calls.clear();
+    solver.setIndicator(-4);
+    CHECK(calledOnce(rec, "setIndicator"));
+    CHECK_EQUAL(real_t(-4), rec.argIndicator);
+
+    // Getters: the preset answer of the named member comes back unchanged.
+    rec.calls.clear();
+    CHECK(&solver.solutionU() == &rec.presetU);
+    CHECK(calledOnce(rec, "solutionU"));
+
+    rec.calls.clear();
+    CHECK_EQUAL(real_t(0.75), solver.solutionL());
+    CHECK(calledOnce(rec, "solutionL"));
+
+    rec.calls.clear();
+    CHECK_EQUAL((int)gsStatus::NotConverged, (int)solver.step());
+    CHECK(calledOnce(rec, "step"));
+
+    rec.calls.clear();
+    CHECK_EQUAL(7, solver.numIterations());
+    CHECK(calledOnce(rec, "numIterations"));
+
+    rec.calls.clear();
+    CHECK_EQUAL(real_t(-2.5), solver.indicator());
+    CHECK(calledOnce(rec, "indicator"));
+
+    rec.calls.clear();
+    CHECK_EQUAL(3, solver.negatives());
+    CHECK(calledOnce(rec, "negatives"));
+
+    rec.calls.clear();
+    CHECK(&solver.criticalMode() == &rec.presetV);
+    CHECK(calledOnce(rec, "solutionV"));
+
+    rec.calls.clear();
+    CHECK_EQUAL(real_t(0.375), solver.foldTestFunction());
+    CHECK(calledOnce(rec, "foldTestFunction"));
+
+    // Fixed arguments: the interface has no parameter for them, so the
+    // adapter must supply the documented ones. The recorded flags start at
+    // the opposite value so that an absent call cannot pass.
+    rec.calls.clear();
+    rec.argJacobian = false;
+    rec.argShift = 0;
+    CHECK_EQUAL((int)gsStatus::AssemblyError, (int)solver.computeStability());
+    CHECK(calledOnce(rec, "computeStability"));
+    CHECK_EQUAL(true, rec.argJacobian);
+    CHECK_EQUAL(real_t(-1e2), rec.argShift);        // gsALMBase default shift
+
+    rec.calls.clear();
+    rec.argJacobian = false;
+    rec.presetBifurcation = true;
+    CHECK_EQUAL(true, solver.isBifurcation());
+    CHECK(calledOnce(rec, "isBifurcation"));
+    CHECK_EQUAL(true, rec.argJacobian);
+    rec.calls.clear();
+    rec.presetBifurcation = false;
+    CHECK_EQUAL(false, solver.isBifurcation());
+    CHECK(calledOnce(rec, "isBifurcation"));
+
+    // computeSingularPoint: no branch switch, no recomputed Jacobian, no
+    // re-classification (testPoint false). All three start at true.
+    rec.calls.clear();
+    rec.argSwitchBranch = rec.argJacobian = rec.argTestPoint = true;
+    CHECK_EQUAL((int)gsStatus::OtherError, (int)solver.computeSingularPoint(U2, 0.9));
+    CHECK(calledOnce(rec, "computeSingularPoint"));
+    CHECK(sameVector(U2, rec.argU));
+    CHECK_EQUAL(real_t(0.9), rec.argL);
+    CHECK_EQUAL(false, rec.argSwitchBranch);
+    CHECK_EQUAL(false, rec.argJacobian);
+    CHECK_EQUAL(false, rec.argTestPoint);
+
+    // computeBranchTangent: five inputs travel in, the two out-parameters of
+    // the solver travel back into the caller's variables.
+    gsVector<real_t> Ustar(2), phi(2), tU(2), tau1U(2);
+    Ustar << 1, 2;
+    phi   << -0.5, 4;
+    tU    << 0.125, 8;
+    tau1U << 11, 12;
+    real_t tau1L = 13;
+    rec.calls.clear();
+    const SolverInterface::branchTangent::type outcome =
+        solver.computeBranchTangent(Ustar, 1.25, phi, tU, 0.5, tau1U, tau1L);
+    CHECK(calledOnce(rec, "computeBranchTangent"));
+    CHECK(sameVector(Ustar, rec.argUstar));
+    CHECK_EQUAL(real_t(1.25), rec.argLstar);
+    CHECK(sameVector(phi, rec.argPhi));
+    CHECK(sameVector(tU, rec.argTangentU));
+    CHECK_EQUAL(real_t(0.5), rec.argTangentL);
+    CHECK(sameVector(rec.presetTau, tau1U));
+    CHECK_EQUAL(real_t(0.0625), tau1L);
+    CHECK_EQUAL(std::string("Success"), interfaceTangentName(outcome));
+
+    // Option reads are checked through state: options() is virtual but
+    // recording it cannot show which key was read. A non-default value is set
+    // on the wrapped solver and must come back through the interface; no other
+    // gsALMBase virtual may be called on the way.
+    rec.calls.clear();
+    rec.options().setInt("MaxIter", 37);
+    CHECK_EQUAL(37, solver.maxIterations());
+    rec.options().setReal("Perturbation", real_t(2.5e3));
+    CHECK_EQUAL(real_t(2.5e3), solver.perturbation());
+    rec.options().setSwitch("SingularPointComposite", true);
+    CHECK_EQUAL(true, solver.compositeSingularPoint());
+    rec.options().setSwitch("SingularPointComposite", false);
+    CHECK_EQUAL(false, solver.compositeSingularPoint());
+    CHECK(rec.calls.empty());
+}
+
+// The adapter translates the verdict of gsALMBase (an index_t) and the outcome
+// of computeBranchTangent into the enumerators of the interface by name, not by
+// position. Each pair below is a namesake pair, written out by name, so the
+// name comparison fails when the adapter maps an enumerator to a different one.
+// A value outside the enum has no namesake and must make the adapter throw
+// (GISMO_ERROR throws in every build type).
+// What is caught where: an enumerator added to either enum without a case in
+// the name functions is a compile error (-Wswitch region above); a changed
+// numeric value is a compile error (static_assert); a wrong mapping in the
+// adapter is a run-time failure here; a value that the adapter starts to map
+// while the out-of-range probes below still expect a throw is a run-time
+// failure. The throwing default prints an Error line to std::cerr, which is
+// expected in the log.
+TEST(adapter_maps_every_enumerator_to_its_namesake)
+{
+    AlmProblem prob = pitchforkProblem();
+    RecordingLoadControl rec(prob.Jacobian, prob.ALResidual, prob.Force);
+    gsALMExplorationAdapter<real_t> access(&rec);
+    SolverInterface & solver = access;
+
+    const std::pair<BaseALM::SPverdict::type, SolverInterface::singularPoint::type> verdicts[] =
+    {
+        { BaseALM::SPverdict::NotTested,  SolverInterface::singularPoint::NotTested  },
+        { BaseALM::SPverdict::Unresolved, SolverInterface::singularPoint::Unresolved },
+        { BaseALM::SPverdict::Limit,      SolverInterface::singularPoint::Limit      },
+        { BaseALM::SPverdict::Branch,     SolverInterface::singularPoint::Branch     }
+    };
+    for (const auto & p : verdicts)
+    {
+        rec.presetVerdict = p.first;
+        // The table pairs namesakes, and the adapter output equals the namesake.
+        CHECK_EQUAL(baseVerdictName(p.first), interfaceVerdictName(p.second));
+        rec.calls.clear();
+        CHECK_EQUAL(interfaceVerdictName(p.second), interfaceVerdictName(solver.singularPointVerdict()));
+        CHECK(calledOnce(rec, "singularPointVerdict"));
+    }
+    rec.presetVerdict = 2;
+    CHECK_THROW(solver.singularPointVerdict(), std::runtime_error);
+    rec.presetVerdict = -3;
+    CHECK_THROW(solver.singularPointVerdict(), std::runtime_error);
+
+    const std::pair<BaseALM::branchTangent::type, SolverInterface::branchTangent::type> tangents[] =
+    {
+        { BaseALM::branchTangent::Success,        SolverInterface::branchTangent::Success        },
+        { BaseALM::branchTangent::TrivialBranch,  SolverInterface::branchTangent::TrivialBranch  },
+        { BaseALM::branchTangent::ModeUnresolved, SolverInterface::branchTangent::ModeUnresolved },
+        { BaseALM::branchTangent::Degenerate,     SolverInterface::branchTangent::Degenerate     },
+        { BaseALM::branchTangent::AssemblyFailed, SolverInterface::branchTangent::AssemblyFailed }
+    };
+    gsVector<real_t> vec(2), tau1U(2);
+    vec.setZero();
+    real_t tau1L = 0;
+    for (const auto & p : tangents)
+    {
+        rec.presetTangent = p.first;
+        CHECK_EQUAL(baseTangentName(p.first), interfaceTangentName(p.second));
+        CHECK_EQUAL(interfaceTangentName(p.second),
+                    interfaceTangentName(solver.computeBranchTangent(vec, 0, vec, vec, 0, tau1U, tau1L)));
+    }
+    // 5 lies in the value range 0..7 of the enum (the smallest bit-field
+    // holding 0..4 has three bits), so the cast is defined and yields a value
+    // without namesake.
+    rec.presetTangent = static_cast<BaseALM::branchTangent::type>(5);
+    CHECK_THROW(solver.computeBranchTangent(vec, 0, vec, vec, 0, tau1U, tau1L), std::runtime_error);
+}
+
+// printHistory writes the seven values that the explorer's verbose output
+// reports about the previous point, with these labels in this order, separated
+// by ", ", with no leading prefix and no closing ".\n": the caller adds
+// context. The preset values (|Uprev| = |(3,4)| = 5, 0.25, 0.125, true, -2.5, 3,
+// -1) have at most three significant digits and are exact in binary, so they
+// print identically at any stream precision of at least three in the default
+// float format; the literal therefore pins labels, order, separators, the
+// absent prefix and the absent suffix without depending on a precision
+// default. The seven getters are called once each, in an unspecified order
+// (the operands of one << chain are unsequenced before C++17), hence the set
+// comparison on the call list.
+TEST(adapter_printHistory_writes_the_seven_labelled_values_in_order)
+{
+    AlmProblem prob = pitchforkProblem();
+    RecordingLoadControl rec(prob.Jacobian, prob.ALResidual, prob.Force);
+    gsALMExplorationAdapter<real_t> access(&rec);
+    SolverInterface & solver = access;
+
+    std::ostringstream os;
+    solver.printHistory(os);
+    CHECK_EQUAL(std::string("|Uprev|=5, Lprev=0.25, lengthPrev=0.125, stepTaken=1, indicator=-2.5, negatives=3, stabilityPrev=-1"),
+                os.str());
+
+    std::vector<std::string> expected;
+    expected.push_back("getLengthPrev");
+    expected.push_back("indicator");
+    expected.push_back("negatives");
+    expected.push_back("solutionLPrev");
+    expected.push_back("solutionUPrev");
+    expected.push_back("stabilityPrev");
+    expected.push_back("stepTaken");
+    std::vector<std::string> sorted = rec.calls;
+    std::sort(sorted.begin(), sorted.end());
+    CHECK(expected == sorted);
+}
+
+// A solver that implements only the nineteen pure virtuals of the interface is
+// a complete solver for the explorer: the class compiles (every member is
+// marked override, so a member renamed in the interface is a compile error; the
+// class is instantiated here, so a pure virtual added to the interface is a
+// compile error too) and the explorer is constructed on it. The two optional
+// members keep their defaults: no fold test function (NaN, the marker for
+// "unavailable") and no history text. Construction calls no solver member; the
+// option default read back shows that the constructor ran to its end.
+TEST(solver_with_only_the_pure_virtuals_constructs_an_explorer)
+{
+    MinimalExplorationSolver minimal;
+    gsALMExploration<real_t> expl(&minimal);
+    CHECK_EQUAL(8, expl.options().getInt("MaxCurves"));
+
+    const SolverInterface & solver = minimal;
+    CHECK(math::isnan(solver.foldTestFunction()));
+    std::ostringstream os;
+    solver.printHistory(os);
+    CHECK(os.str().empty());
 }
 
 } // SUITE(gsALMExploration_test)
